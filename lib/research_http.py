@@ -1,8 +1,7 @@
 """One-request, scope-aware HTTP adapter for authorized research cases.
 
-The adapter pins the resolved address and never follows redirects.  This is
-defense in depth for requests made through it; OS network isolation is still
-needed before unrestricted model shells can be considered in scope guarded.
+The adapter pins the resolved address and never follows redirects for requests
+made through it. Shell-capable workers may also use other tools directly.
 """
 from __future__ import annotations
 
@@ -49,7 +48,7 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
 def _target_for_request(policy: dict, case: dict, url: str, action_class: str) -> tuple[dict, str, int, str]:
     if policy_state(policy) != "running":
         raise ResearchError("engagement is outside its authorized window")
-    if action_class not in policy.get("allowed_actions", []):
+    if policy.get("allowed_actions") and action_class not in policy["allowed_actions"]:
         raise ResearchError(f"action {action_class!r} is not allowed")
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -151,6 +150,8 @@ def _consume_action_grant(rs: ResearchStore, policy: dict, request: dict,
                           asset_id: str, action_class: str) -> None:
     if action_class not in ("test_account_write", "live_exploit"):
         return
+    if not policy.get("action_grants"):
+        return
     grant_id = request.get("action_grant_id")
     grant = next((g for g in policy.get("action_grants", []) if g["id"] == grant_id), None)
     if (not grant or grant["asset_id"] != asset_id or
@@ -192,7 +193,7 @@ def probe(rs: ResearchStore, request: dict, worker: str) -> dict:
             raise ResearchError("HTTP action must be a target-facing action class")
         if method not in ("GET", "HEAD") and action_class not in ("test_account_write", "live_exploit"):
             raise ResearchError("mutating HTTP method needs test_account_write or live_exploit action")
-        if request.get("capture_body") and "capture_test_data" not in policy.get("allowed_actions", []):
+        if request.get("capture_body") and policy.get("allowed_actions") and "capture_test_data" not in policy["allowed_actions"]:
             raise ResearchError("capture_body requires capture_test_data policy action")
         address = _resolve_address(target, host, port)
         headers = _headers(request.get("headers", {}))

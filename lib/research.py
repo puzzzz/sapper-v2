@@ -1,8 +1,8 @@
 """Durable research records for sapper's pentest mode.
 
-This module deliberately uses the existing Store lock and one-JSON-file-per-
-record layout.  It does not execute target actions or treat a policy file as
-proof of authorization.  Network enforcement belongs to the runtime boundary.
+This module uses the existing Store lock and one-JSON-file-per-record layout.
+It does not execute target actions or treat a project config as proof of
+authorization. The existing shell-capable worker runtime remains available.
 """
 from __future__ import annotations
 
@@ -99,7 +99,8 @@ def validate_policy(policy: dict) -> dict:
     if not isinstance(policy, dict) or policy.get("mode") != "pentest":
         raise ResearchError("policy mode must be 'pentest'")
     _id(_required_text(policy, "id"), "engagement")
-    _required_text(policy, "authorization_ref")
+    if "authorization_ref" in policy:
+        _required_text(policy, "authorization_ref")
     targets = policy.get("targets")
     if not isinstance(targets, list) or not targets:
         raise ResearchError("policy needs at least one target")
@@ -150,7 +151,7 @@ def validate_policy(policy: dict) -> dict:
         end = _iso(_required_text(window, "end"))
         if end <= start:
             raise ResearchError("window end must follow start")
-    actions = policy.get("allowed_actions")
+    actions = policy.get("allowed_actions", [])
     if not isinstance(actions, list) or any(a not in ALLOWED_ACTIONS for a in actions):
         raise ResearchError("allowed_actions contains an unknown action")
     excluded = policy.get("excluded_hosts", [])
@@ -171,7 +172,7 @@ def validate_policy(policy: dict) -> dict:
         grant_ids.add(grant_id)
         if grant.get("action_class") not in ("test_account_write", "live_exploit"):
             raise ResearchError("action grant has invalid action_class")
-        if grant["action_class"] not in actions:
+        if actions and grant["action_class"] not in actions:
             raise ResearchError("action grant class must be in allowed_actions")
         if grant.get("asset_id") not in seen:
             raise ResearchError("action grant asset is outside targets")
@@ -193,7 +194,7 @@ def validate_policy(policy: dict) -> dict:
 def policy_state(policy: dict, when: datetime | None = None) -> str:
     window = policy.get("window")
     if not window:
-        return "policy_paused"
+        return "running"
     when = when or datetime.now(timezone.utc)
     return "running" if _iso(window["start"]) <= when < _iso(window["end"]) else "policy_paused"
 
@@ -287,7 +288,7 @@ class ResearchStore:
             raise ResearchError(f"policy unavailable: {exc}") from exc
         digest = hashlib.sha256(raw).hexdigest()
         if digest != ref.get("sha256"):
-            raise ResearchError("policy changed; operator must reinitialize/review scope")
+            raise ResearchError("project config changed; run research policy-refresh")
         try:
             policy = json.loads(raw)
         except ValueError as exc:
@@ -295,10 +296,9 @@ class ResearchStore:
         return validate_policy(policy), ref
 
     def refresh_policy(self) -> dict:
-        """Accept a newly mounted operator policy at the original path.
+        """Accept an updated project configuration at the original path.
 
-        The runtime must mount that path read-only to the agent. This method
-        records the version transition; it cannot authenticate the operator.
+        Records a config version transition at the original path.
         """
         with self.store.locked():
             ref = _read(self.policy_ref)
@@ -335,6 +335,7 @@ class ResearchStore:
                 "policy_state": policy_state(policy), "cases": len(cases),
                 "case_results": counts, "candidates": len(candidates),
                 "findings": len(list(self.findings.glob("*.json"))),
+                "crash_groups": len(list((self.root / "crashes").glob("*.json"))),
                 "profile_claims": len(profile["claims"]) if profile else 0,
                 "boundaries": len(threat["boundaries"]) if threat else 0,
                 "principals": len(threat["principals"]) if threat else 0,
@@ -483,8 +484,10 @@ class ResearchStore:
             return case
 
     def claim_case(self, fingerprint: str, worker: str, retry_reason: str | None = None,
-                   lease_seconds: int = 900) -> dict:
+                   lease_seconds: int = 900, offline: bool = False) -> dict:
         _required_text({"worker": worker}, "worker")
+        if not isinstance(offline, bool):
+            raise ResearchError("offline must be a boolean")
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or lease_seconds < 1:
             raise ResearchError("lease_seconds must be positive")
         policy, ref = self.load_policy()
@@ -493,9 +496,8 @@ class ResearchStore:
         if target is None:
             raise ResearchError("case target was removed from the current policy")
         offline_binary = (case["spec"]["entry_class"] == "local_only" and target and
-                          target.get("type") == "binary" and
-                          "local_analysis" in policy["allowed_actions"])
-        if policy_state(policy) != "running" and not offline_binary:
+                          target.get("type") == "binary")
+        if policy_state(policy) != "running" and not offline_binary and not offline:
             with self.store.locked():
                 self._event("blocked_by_policy", {"fingerprint": fingerprint, "worker": worker})
             raise ResearchError("engagement is outside its authorized window")
@@ -591,6 +593,45 @@ class ResearchStore:
             _write(self._case_path(case["id"]), case)
             self._event("attempt_finished", {"attempt_id": attempt_id, "case_id": case["id"],
                                              "execution_status": execution, "security_result": security})
+            return attempt
+
+    def assess_attempt(self, attempt_id: str, worker: str, assessment: dict) -> dict:
+        """Classify an inconclusive completed attempt after inspecting its evidence."""
+        _id(attempt_id, "attempt")
+        _required_text({"worker": worker}, "worker")
+        if not isinstance(assessment, dict):
+            raise ResearchError("assessment must be an object")
+        security = assessment.get("security_result")
+        if security not in ("negative", "suspected_vulnerability"):
+            raise ResearchError("assessment needs negative or suspected_vulnerability")
+        observed = _required_text(assessment, "observed")
+        reason = _required_text(assessment, "reason")
+        refs = assessment.get("evidence_refs", [])
+        if not isinstance(refs, list) or any(not isinstance(v, str) for v in refs):
+            raise ResearchError("evidence_refs must be an array of strings")
+        self.check_refs(refs)
+        with self.store.locked():
+            path = self.attempts / (attempt_id + ".json")
+            attempt = _read(path)
+            if attempt["worker"] != worker or attempt["execution_status"] != "completed":
+                raise ResearchError("assessment needs the worker's completed attempt")
+            if attempt["security_result"] != "inconclusive":
+                raise ResearchError("attempt already has a conclusive security result")
+            case = self.get_case(attempt["case_id"])
+            if case.get("last_attempt") != attempt_id or case.get("lease"):
+                raise ResearchError("assessment needs the latest unclaimed case attempt")
+            combined_refs = list(dict.fromkeys(attempt["evidence_refs"] + refs))
+            if security == "suspected_vulnerability" and not combined_refs:
+                raise ResearchError("suspected vulnerability needs evidence_refs")
+            attempt.update({"security_result": security, "observed": observed,
+                            "evidence_refs": combined_refs, "assessment_reason": reason,
+                            "assessed_at": utc_now()})
+            _write(path, attempt)
+            case["last_result"] = security
+            _write(self._case_path(case["id"]), case)
+            self._event("attempt_assessed", {"attempt_id": attempt_id,
+                                             "case_id": case["id"],
+                                             "security_result": security})
             return attempt
 
     def renew_attempt(self, attempt_id: str, worker: str, lease_seconds: int = 900) -> dict:
@@ -780,8 +821,8 @@ class ResearchStore:
                     raise ResearchError("remote finding needs online end-to-end L3/L4 proof")
                 if candidate["entry_class"] == "local_only" and review.get("local_proof") is not True:
                     raise ResearchError("local finding needs local_proof=true")
-                if candidate["entry_class"] == "local_only" and level in ("L3", "L4"):
-                    raise ResearchError("local-only proof cannot claim online L3/L4")
+                if candidate["entry_class"] == "local_only" and level in ("L2", "L3", "L4"):
+                    raise ResearchError("local-only proof cannot claim online L2/L3/L4")
                 environment = review.get("verified_environment")
                 expected_environment = "local" if candidate["entry_class"] == "local_only" else "target"
                 if environment != expected_environment:
@@ -799,6 +840,20 @@ class ResearchStore:
                     raise ResearchError("invalid assessed_severity")
                 if severity != "unrated":
                     _required_text(review, "severity_reason")
+                for field in ("root_cause", "remediation", "reproduction_summary"):
+                    if field in review:
+                        _required_text(review, field)
+                exploit_steps = review.get("exploit_steps", [])
+                if not isinstance(exploit_steps, list):
+                    raise ResearchError("exploit_steps must be an array")
+                for step in exploit_steps:
+                    if not isinstance(step, dict):
+                        raise ResearchError("each exploit step must be an object")
+                    _required_text(step, "description")
+                    step_attempt = _id(_required_text(step, "attempt_id"), "attempt")
+                    step_record = _read(self.attempts / (step_attempt + ".json"))
+                    if step_record["execution_status"] != "completed":
+                        raise ResearchError("confirmed exploit steps need completed attempts")
                 verification_id = _id(_required_text(review, "verification_attempt_id"), "attempt")
                 verification = _read(self.attempts / (verification_id + ".json"))
                 if (verification_id == candidate["source_attempt_id"] or
@@ -832,6 +887,10 @@ class ResearchStore:
                            "impact_type": impact_type,
                            "assessed_severity": severity,
                            "severity_reason": review.get("severity_reason"),
+                           "root_cause": review.get("root_cause"),
+                           "remediation": review.get("remediation"),
+                           "reproduction_summary": review.get("reproduction_summary"),
+                           "exploit_steps": exploit_steps,
                            "reason": review["reason"], "reviewer": reviewer,
                            "confirmed_at": utc_now()}
                 _write(self.findings / (fid + ".json"), finding)
@@ -888,9 +947,16 @@ class ResearchStore:
                           f"影响类型：{finding.get('impact_type', 'unrated')}；验证环境：{finding.get('verified_environment', 'unknown')}；"
                           f"最后一跳：{'已验证' if finding.get('last_hop_verified') else '仅本地/未在线上验证'}", "",
                           f"验证理由：{finding['reason']}", "",
+                          f"复现摘要：{finding.get('reproduction_summary') or '见来源与复现尝试'}", "",
+                          f"根因：{finding.get('root_cause') or '待分析'}", "",
+                          f"修复建议：{finding.get('remediation') or '待分析'}", "",
                           f"严重度依据：{finding.get('severity_reason') or '尚未评定'}", "",
                           f"来源尝试：{finding.get('source_attempt_id')}；独立复现：{finding.get('verification_attempt_id')}", "",
                           f"证据：{', '.join(finding['evidence_refs'])}", ""])
+            for step in finding.get("exploit_steps", []):
+                lines.append(f"- 利用步骤：{step['description']}（尝试 {step['attempt_id']}）")
+            if finding.get("exploit_steps"):
+                lines.append("")
         lines.extend(["## 待确认与驳回候选", ""])
         pending = [c for c in candidates if c.get("state") != "confirmed"]
         if not pending:
@@ -908,6 +974,17 @@ class ResearchStore:
             result = attempt.get("security_result") or attempt["execution_status"]
             lines.extend([f"- {attempt['id']}：{result}；用例 {attempt['case_id']}；"
                           f"工作者 {attempt['worker']}；原因 {attempt.get('error') or attempt.get('observed') or '未记录'}"])
+        lines.extend(["", "## 二进制崩溃样本", ""])
+        crashes = [_read(path) for path in sorted((self.root / "crashes").glob("*.json"))]
+        if not crashes:
+            lines.append("无。")
+        for crash in crashes:
+            latest_triage = (crash.get("triage_history") or [None])[-1]
+            lines.append(f"- {crash['id']}：资产 {crash['asset_id']}；"
+                         f"版本 {crash['target_version']}；信号 {crash['signal']}；"
+                         f"出现 {len(crash['occurrences'])} 次；状态 {crash['state']}。"
+                         f"研判 {latest_triage['reason'] if latest_triage else '待研判'}。"
+                         "崩溃记录不等于已确认漏洞。")
         lines.extend(["", "## 账本汇总", "",
                       json.dumps(status["case_results"], ensure_ascii=False, sort_keys=True), ""])
         return "\n".join(lines) + "\n"

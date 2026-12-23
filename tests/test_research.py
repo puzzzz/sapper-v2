@@ -305,6 +305,9 @@ class ScopedHTTPTests(unittest.TestCase):
                     "targets": [{"id": "web", "scheme": "http", "host": "127.0.0.1",
                                  "ports": [port]}],
                     "allowed_actions": ["test_account_read", "test_account_write"],
+                    "action_grants": [{"id": "write-1", "asset_id": "web",
+                        "action_class": "test_account_write", "max_requests": 1,
+                        "expires_at": (now + timedelta(minutes=5)).isoformat()}],
                     "window": {"start": (now - timedelta(minutes=5)).isoformat(),
                                "end": (now + timedelta(minutes=5)).isoformat()},
                 }), encoding="utf-8")

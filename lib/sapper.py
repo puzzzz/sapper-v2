@@ -4333,9 +4333,12 @@ def cmd_research(args) -> int:
             elif action == "candidates":
                 result = rs.list_candidates()
             elif action == "claim":
-                result = rs.claim_case(item_id(), args.worker, args.reason, args.lease_seconds)
+                result = rs.claim_case(item_id(), args.worker, args.reason, args.lease_seconds,
+                                       offline=args.offline)
             elif action == "finish":
                 result = rs.finish_attempt(item_id(), args.worker, research._read(input_path()))
+            elif action == "assess":
+                result = rs.assess_attempt(item_id(), args.worker, research._read(input_path()))
             elif action == "renew":
                 result = rs.renew_attempt(item_id(), args.worker, args.lease_seconds)
             elif action == "reconcile":
@@ -4347,6 +4350,27 @@ def cmd_research(args) -> int:
             elif action == "http":
                 import research_http
                 result = research_http.probe(rs, research._read(input_path()), args.worker)
+            elif action == "run":
+                import research_tools
+                result = research_tools.run_command(rs, research._read(input_path()), args.worker)
+            elif action == "diff":
+                import research_diff
+                result = research_diff.compare_responses(rs, research._read(input_path()), args.worker)
+            elif action == "binary":
+                import research_binary
+                result = research_binary.inspect_binary(rs, research._read(input_path()), args.worker)
+            elif action == "source":
+                import research_source
+                result = research_source.search_source(rs, research._read(input_path()), args.worker)
+            elif action == "crash":
+                import research_crash
+                result = research_crash.record_crash(rs, research._read(input_path()), args.worker)
+            elif action == "crashes":
+                import research_crash
+                result = research_crash.list_crashes(rs)
+            elif action == "crash-triage":
+                import research_crash
+                result = research_crash.triage_crash(rs, item_id(), research._read(input_path()), args.worker)
             elif action == "candidate":
                 result = rs.add_candidate(research._read(input_path()), args.creator)
             elif action == "review":
@@ -4380,8 +4404,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("research", help="persistent pentest research records")
     sp.add_argument("action", choices=["init", "status", "policy-refresh", "profile", "threat", "case", "prioritize",
-                                      "cases", "attempts", "events", "candidates", "claim", "finish",
-                                      "renew", "reconcile", "history", "artifact", "http",
+                                      "cases", "attempts", "events", "candidates", "claim", "finish", "assess",
+                                      "renew", "reconcile", "history", "artifact", "http", "run", "diff", "binary", "source", "crash", "crashes", "crash-triage",
                                       "candidate", "review", "report"])
     sp.add_argument("--policy", help="operator-provided engagement policy (init)")
     sp.add_argument("--file", help="JSON input or redacted artifact path")
@@ -4392,6 +4416,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--result", help="filter attempts by execution or security result")
     sp.add_argument("--kind", help="filter events by kind")
     sp.add_argument("--lease-seconds", type=int, default=900)
+    sp.add_argument("--offline", action="store_true", help="claim for local analysis without target traffic")
     sp.add_argument("--redacted", action="store_true",
                     help="confirm artifact was reviewed and redacted")
     sp.add_argument("--output", help="write generated report to this path")

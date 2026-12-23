@@ -16,13 +16,18 @@ RUN env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
     apt-get update && env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
     apt-get install -y --no-install-recommends \
         binwalk steghide exiftool redis-tools default-mysql-client postgresql-client \
-        gdb checksec libgmp-dev libmpfr-dev \
+        gdb checksec binutils ripgrep libgmp-dev libmpfr-dev \
     && rm -rf /var/lib/apt/lists/* \
     && pip3 install --no-cache-dir --break-system-packages pycryptodome sympy ROPgadget \
     && (pip3 install --no-cache-dir --break-system-packages ropper \
         || echo "WARN: ropper skipped (py3.12 build issue) - ROPgadget covers it") \
     && (pip3 install --no-cache-dir --break-system-packages gmpy2 z3-solver \
         || echo "WARN: gmpy2/z3 unavailable - continuing")
+RUN apt-get update && (apt-get install -y --no-install-recommends radare2 \
+    || echo "WARN: radare2 unavailable - binary adapter will report missing tool") \
+    && (apt-get install -y --no-install-recommends afl++ \
+    || echo "WARN: AFL++ unavailable - fuzzing remains available via installed tools") \
+    && rm -rf /var/lib/apt/lists/*
 
 # Codex CLI harness for --engine codex workers (experimental tier, SKILL 4.9).
 # PINNED to 0.42.0: >=0.163 dropped wire_api="chat" (DeepSeek only speaks the
