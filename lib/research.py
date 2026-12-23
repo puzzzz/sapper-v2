@@ -25,6 +25,15 @@ ENTRY_CLASSES = {"preauth", "postauth", "local_only"}
 EXECUTION_STATUSES = {"completed", "tool_error", "blocked_by_policy"}
 SECURITY_RESULTS = {"suspected_vulnerability", "negative", "inconclusive"}
 EVIDENCE_LEVELS = {"L1", "L2", "L3", "L4"}
+COVERAGE_OUTCOMES = {
+    "unexamined", "needs_follow_up", "no_issue_found", "ruled_out",
+    "not_applicable", "reported",
+}
+RETEST_VERDICTS = {"reproduced", "fixed", "inconclusive"}
+COVERAGE_DIMENSIONS = (
+    "asset_id", "target_version", "principal", "surface", "vector",
+    "risk_area", "test_variant",
+)
 ALLOWED_ACTIONS = {
     "passive", "bounded_discovery", "test_account_read", "test_account_write",
     "capture_test_data", "local_analysis", "live_exploit",
@@ -53,6 +62,10 @@ DISPLAY_LABELS = {
     "unrated": "未评级", "unauthorized_read": "越权读取",
     "unauthorized_write": "越权写入", "privilege_escalation": "权限提升",
     "arbitrary_command_execution": "任意命令执行", "complete_control": "完全控制",
+    "unexamined": "未测试", "needs_follow_up": "待跟进",
+    "no_issue_found": "该项未发现问题", "ruled_out": "已排除",
+    "not_applicable": "不适用", "reported": "已有漏洞",
+    "reproduced": "仍可复现", "fixed": "已修复",
 }
 
 
@@ -249,6 +262,12 @@ def case_fingerprint(spec: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def coverage_fingerprint(dimensions: dict) -> str:
+    canonical = {key: _required_text(dimensions, key) for key in COVERAGE_DIMENSIONS}
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def score_triage(triage: dict) -> int:
     if not isinstance(triage, dict):
         raise ResearchError("triage 必须是对象")
@@ -271,6 +290,8 @@ class ResearchStore:
         self.events = self.tests / "events"
         self.candidates = self.root / "candidates"
         self.findings = self.root / "findings"
+        self.coverage = self.root / "coverage"
+        self.retests = self.root / "retests"
         self.artifacts = self.root / "artifacts"
         self.policy_ref = self.root / "engagement-ref.json"
         self.profile = self.root / "product-profile.json"
@@ -384,6 +405,115 @@ class ResearchStore:
 
     def list_candidates(self) -> list[dict]:
         return [_read(path) for path in sorted(self.candidates.glob("*.json"))]
+
+    def list_coverage(self, cell_id: str | None = None, latest_only: bool = True) -> list[dict]:
+        if cell_id is not None and not re.fullmatch(r"[0-9a-f]{64}", cell_id):
+            raise ResearchError("覆盖单元 ID 无效")
+        records = [_read(path) for path in self.coverage.glob("*.json")]
+        if cell_id is not None:
+            records = [record for record in records if record["cell_id"] == cell_id]
+        records.sort(key=lambda record: (record["sequence"], record["id"]))
+        if not latest_only:
+            return records
+        latest = {record["cell_id"]: record for record in records}
+        return sorted(latest.values(), key=lambda record: tuple(
+            record[key] for key in COVERAGE_DIMENSIONS))
+
+    def record_coverage(self, value: dict, worker: str) -> tuple[dict, bool]:
+        """为精确的资产、版本、身份和测试变体追加覆盖结论。"""
+        if not isinstance(value, dict):
+            raise ResearchError("覆盖记录必须是对象")
+        worker = _required_text({"worker": worker}, "worker")
+        dimensions = {key: _required_text(value, key) for key in COVERAGE_DIMENSIONS}
+        if len(dimensions["surface"]) > 256 or "?" in dimensions["surface"] or "#" in dimensions["surface"]:
+            raise ResearchError("surface 需要不含查询参数或片段的简短路径/符号模板")
+        if dimensions["vector"].startswith("http:") and not re.fullmatch(
+                r"http:[A-Z]{2,20}", dimensions["vector"]):
+            raise ResearchError("HTTP vector 格式应为 http:GET 等大写方法")
+        source_type = value.get("source_type")
+        if source_type not in ("static_js", "runtime_traffic", "source_code", "binary",
+                               "public_document", "authorized_document", "operator", "inference"):
+            raise ResearchError("source_type 无效")
+        source = _required_text(value, "source")
+        outcome = value.get("outcome")
+        if not isinstance(outcome, str) or outcome not in COVERAGE_OUTCOMES:
+            raise ResearchError("outcome 无效")
+        reason = _required_text(value, "reason")
+        if len(source) > 1000 or len(reason) > 2000:
+            raise ResearchError("source 或 reason 过长；请保存脱敏证据并引用摘要")
+        refs = value.get("evidence_refs", [])
+        if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+            raise ResearchError("evidence_refs 必须是字符串数组")
+        if outcome in ("no_issue_found", "ruled_out", "reported") and not refs:
+            raise ResearchError("该覆盖结论需要证据引用")
+        boundary_id = value.get("boundary_id")
+        if boundary_id is not None:
+            boundary_id = _id(boundary_id, "boundary")
+        attempt_id = value.get("attempt_id")
+        if attempt_id is not None:
+            attempt_id = _id(attempt_id, "attempt")
+        finding_id = value.get("finding_id")
+        if finding_id is not None:
+            finding_id = _id(finding_id, "finding")
+        if outcome == "no_issue_found" and attempt_id is None:
+            raise ResearchError("no_issue_found 需要阴性尝试 ID")
+        if outcome == "reported" and finding_id is None:
+            raise ResearchError("reported 需要已确认漏洞 ID")
+        if finding_id is not None and outcome != "reported":
+            raise ResearchError("finding_id 只用于 reported 覆盖结论")
+        policy, _ = self.load_policy()
+        if dimensions["asset_id"] not in {target["id"] for target in policy["targets"]}:
+            raise ResearchError("覆盖记录的资产不在项目目标范围内")
+        cell_id = coverage_fingerprint(dimensions)
+        with self.store.locked():
+            self.check_refs(refs)
+            linked_case_id = None
+            if attempt_id is not None:
+                attempt = _read(self.attempts / (attempt_id + ".json"))
+                case = self.get_case(attempt["case_id"])
+                for key in ("asset_id", "target_version", "principal", "test_variant"):
+                    if case["spec"][key] != dimensions[key]:
+                        raise ResearchError(f"覆盖记录的 {key} 与来源尝试不一致")
+                if boundary_id is not None and case["spec"]["boundary_id"] != boundary_id:
+                    raise ResearchError("覆盖记录的 boundary_id 与来源尝试不一致")
+                if outcome == "no_issue_found" and (attempt["execution_status"] != "completed" or
+                                                     attempt["security_result"] != "negative"):
+                    raise ResearchError("no_issue_found 需要已完成的阴性尝试")
+                if refs and not set(refs).intersection(attempt.get("evidence_refs", [])):
+                    raise ResearchError("覆盖证据必须包含来源尝试的证据")
+                linked_case_id = case["id"]
+            if finding_id is not None:
+                finding = _read(self.findings / (finding_id + ".json"))
+                case = self.get_case(finding["source_case_id"])
+                for key in ("asset_id", "target_version", "principal", "test_variant"):
+                    if case["spec"][key] != dimensions[key]:
+                        raise ResearchError(f"覆盖记录的 {key} 与漏洞来源用例不一致")
+                if boundary_id is not None and finding["boundary_id"] != boundary_id:
+                    raise ResearchError("覆盖记录的 boundary_id 与漏洞不一致")
+                if outcome == "reported" and not set(refs).intersection(finding["evidence_refs"]):
+                    raise ResearchError("覆盖证据必须包含漏洞的证据")
+                if linked_case_id is not None and linked_case_id != case["id"]:
+                    raise ResearchError("来源尝试与漏洞不属于同一用例")
+                linked_case_id = case["id"]
+            record = {**dimensions, "cell_id": cell_id, "boundary_id": boundary_id,
+                      "source_type": source_type, "source": source,
+                      "outcome": outcome, "reason": reason, "evidence_refs": list(dict.fromkeys(refs)),
+                      "attempt_id": attempt_id, "finding_id": finding_id,
+                      "case_id": linked_case_id, "worker": worker}
+            history = self.list_coverage(cell_id, latest_only=False)
+            if history and outcome == "unexamined" and history[-1]["outcome"] != "unexamined":
+                raise ResearchError("已有测试结论的覆盖单元不能退回未测试；请记录待跟进原因")
+            if history and history[-1]["outcome"] == "reported" and outcome not in (
+                    "reported", "needs_follow_up"):
+                raise ResearchError("已报告漏洞不能由覆盖记录改写为阴性；请先复核漏洞")
+            if history and all(history[-1].get(key) == val for key, val in record.items()):
+                return history[-1], False
+            record.update({"id": "cv" + secrets.token_hex(12), "recorded_at": utc_now(),
+                           "sequence": time.time_ns()})
+            _write(self.coverage / (record["id"] + ".json"), record)
+            self._event("coverage_recorded", {"cell_id": cell_id, "record_id": record["id"],
+                                              "outcome": outcome})
+            return record, True
 
     def set_profile(self, value: dict) -> dict:
         if not isinstance(value, dict) or not isinstance(value.get("claims"), list):
@@ -921,6 +1051,97 @@ class ResearchStore:
             self._event("candidate_reviewed", {"candidate_id": candidate_id,
                                                "decision": decision, "reviewer": reviewer})
             return candidate
+
+    def list_retests(self, finding_id: str | None = None) -> list[dict]:
+        if finding_id is not None:
+            _id(finding_id, "finding")
+            _read(self.findings / (finding_id + ".json"))
+        records = [_read(path) for path in self.retests.glob("*.json")]
+        if finding_id is not None:
+            records = [record for record in records if record["finding_id"] == finding_id]
+        return sorted(records, key=lambda record: (record["sequence"], record["id"]))
+
+    def record_retest(self, finding_id: str, value: dict, worker: str) -> tuple[dict, bool]:
+        """追加漏洞复测判定；原 finding 与此前复测记录保持不变。"""
+        _id(finding_id, "finding")
+        worker = _required_text({"worker": worker}, "worker")
+        if not isinstance(value, dict):
+            raise ResearchError("复测记录必须是对象")
+        target_version = _required_text(value, "target_version")
+        verdict = value.get("verdict")
+        if not isinstance(verdict, str) or verdict not in RETEST_VERDICTS:
+            raise ResearchError("verdict 必须是 reproduced、fixed 或 inconclusive")
+        reason = _required_text(value, "reason")
+        matched = value.get("preconditions_matched")
+        if matched is not None and not isinstance(matched, bool):
+            raise ResearchError("preconditions_matched 必须是布尔值")
+        refs = value.get("evidence_refs", [])
+        if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+            raise ResearchError("evidence_refs 必须是字符串数组")
+        probe_id = value.get("probe_attempt_id")
+        control_id = value.get("control_attempt_id")
+        if probe_id is not None:
+            probe_id = _id(probe_id, "probe attempt")
+        if control_id is not None:
+            control_id = _id(control_id, "control attempt")
+        if probe_id is not None and probe_id == control_id:
+            raise ResearchError("复测触发尝试与对照尝试必须不同")
+        if verdict != "inconclusive":
+            if matched is not True or not probe_id or not control_id or not refs:
+                raise ResearchError("确认复测结论需要匹配前置条件、触发与对照尝试及证据")
+            _required_text(value, "probe_observed")
+            _required_text(value, "control_observed")
+        with self.store.locked():
+            self.check_refs(refs)
+            finding = _read(self.findings / (finding_id + ".json"))
+            original_case = self.get_case(finding["source_case_id"])
+            original_spec = original_case["spec"]
+
+            def linked_attempt(attempt_id: str | None) -> tuple[dict | None, dict | None]:
+                if attempt_id is None:
+                    return None, None
+                attempt = _read(self.attempts / (attempt_id + ".json"))
+                case = self.get_case(attempt["case_id"])
+                spec = case["spec"]
+                if (spec["asset_id"] != original_spec["asset_id"] or
+                        spec["target_version"] != target_version):
+                    raise ResearchError("复测尝试的资产或版本与漏洞不一致")
+                if _iso(attempt["started_at"]) < _iso(finding["confirmed_at"]):
+                    raise ResearchError("复测不能复用漏洞确认前的尝试")
+                return attempt, case
+
+            probe, probe_case = linked_attempt(probe_id)
+            control, _ = linked_attempt(control_id)
+            if verdict != "inconclusive":
+                spec = probe_case["spec"]
+                for key in ("principal", "boundary_id", "entry_class", "operation",
+                            "input_class", "trigger_location"):
+                    if spec[key] != original_spec[key]:
+                        raise ResearchError(f"复测触发尝试的 {key} 与原漏洞不一致")
+                if probe["execution_status"] != "completed" or control["execution_status"] != "completed":
+                    raise ResearchError("确认复测结论需要已完成的触发与对照尝试")
+                expected_result = "suspected_vulnerability" if verdict == "reproduced" else "negative"
+                if probe["security_result"] != expected_result:
+                    raise ResearchError(f"复测触发尝试需要 {expected_result} 结论")
+                if (not set(refs).intersection(probe.get("evidence_refs", [])) or
+                        not set(refs).intersection(control.get("evidence_refs", []))):
+                    raise ResearchError("复测证据必须同时包含触发与对照尝试的证据")
+            record = {"finding_id": finding_id, "target_version": target_version,
+                      "verdict": verdict, "reason": reason,
+                      "preconditions_matched": matched,
+                      "probe_attempt_id": probe_id, "control_attempt_id": control_id,
+                      "probe_observed": value.get("probe_observed"),
+                      "control_observed": value.get("control_observed"),
+                      "evidence_refs": list(dict.fromkeys(refs)), "worker": worker}
+            history = self.list_retests(finding_id)
+            if history and all(history[-1].get(key) == val for key, val in record.items()):
+                return history[-1], False
+            record.update({"id": "rt" + secrets.token_hex(12), "recorded_at": utc_now(),
+                           "sequence": time.time_ns()})
+            _write(self.retests / (record["id"] + ".json"), record)
+            self._event("finding_retested", {"finding_id": finding_id, "retest_id": record["id"],
+                                             "verdict": verdict, "target_version": target_version})
+            return record, True
 
     def report(self) -> str:
         with self.store.locked():

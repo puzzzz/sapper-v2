@@ -1,4 +1,4 @@
-# 纯渗透研究指挥官镜像：工具集中安装，复用单一模型运行时。
+# 纯渗透研究指挥官镜像：工具集中安装，保留 Claude/Codex 双引擎。
 FROM node:24.22.3-bookworm-slim AS node_runtime
 
 FROM kalilinux/kali-rolling:latest
@@ -33,7 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip3 install --no-cache-dir --break-system-packages \
         pwntools ROPgadget ropper pycryptodome sympy \
     && gem install one_gadget --no-document \
-    && npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
+    && npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code @openai/codex \
     && npm install -g rea-agents@6.9.0 \
     && npm cache clean --force
 

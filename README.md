@@ -1,8 +1,10 @@
 # Sapper：持续渗透研究指挥官
 
-本分支只有 **pentest 工作流**。指挥官通过 tmux 派遣产品情报、威胁建模、黑盒、二进制逆向、源码辅助、独立验证和报告工作者。共享 `.sapper` 目录沿用 sapper-v2 的 JSON 节点、原子写入和文件锁。项目持续待命，直到操作者停止。
+本分支只有 **pentest 工作流**。指挥官通过 tmux 派遣工作者：按任务难度选侦察兵、士兵或将军，按内容选产品情报、威胁建模、黑盒、二进制逆向、源码辅助、独立验证或报告等七类专业分工；策划、盲点审查和联络等任务可按场景派生临时角色。共享 `.sapper` 目录沿用 sapper-v2 的 JSON 节点、原子写入和文件锁。项目持续待命，直到操作者停止。
 
 黑盒行为是主要证据；有源码时用源码解释路径，无源码时用获准取得的二进制样本逆向。每个逻辑测试用例有语义指纹，每次执行有独立尝试记录，成功、阴性、工具故障和中断都可查询。疑似漏洞由另一名工作者复核，报告区分权限入口、实际影响、严重程度和 L1–L4 证据等级。
+
+可按需使用 `research coverage/coverages` 记录入口与风险覆盖，用 `research retest/retests` 留存已确认漏洞的逐次复测结论。两类记录只在主动调用新命令时读写，沿用现有 JSON 文件锁账本；原有指挥官看板、派工、报告和目标请求路径不调用它们。
 
 ## 快速开始
 
@@ -26,7 +28,7 @@ docker run -d --name sapper-pentest \
   sapper-pentest:latest
 ```
 
-`model.env` 提供模型服务的 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` 等变量。操作者应先替换示例目标；示例域名仅用于说明格式。容器直接启动 pentest 指挥官，没有模式切换。工作者由 `worker.sh spawn <asset-id> --role <role> --mission <说明>` 派遣。
+`model.env` 提供模型服务的 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` 等变量；可用 `SAPPER_MODEL_SCOUT`、`SAPPER_MODEL_SOLDIER`、`SAPPER_MODEL_GENERAL` 分别配置 Claude 模型，未设置时沿用 `SAPPER_MODEL`。操作者应先替换示例目标；示例域名仅用于说明格式。容器直接启动 pentest 指挥官，没有模式切换。工作者由 `worker.sh spawn <asset-id> --tier <scout|soldier|general> --role <role> --mission <说明>` 派遣，省略层级时为士兵。加 `-p --minutes N` 派限时子任务；持续 TUI 异常退出由看门狗在原目录续跑，限时任务不会自动重做。看板显示工作者状态和未解决求助，`hint`、`signal` 将协作信息持久写入事实图。可选 `--engine codex`、`--gw <网关>` 和凭据池轮换；配置见 [容器环境说明](docker/ENV.md)。
 
 运行时会将中文 [AGENTS.md](AGENTS.md) 同时写成指挥官和工作者目录中的 `AGENTS.md`、`CLAUDE.md`。角色提示词见 [templates/pentest](templates/pentest)；机器接口名称和 JSON 字段仍使用原名。
 
@@ -34,13 +36,13 @@ docker run -d --name sapper-pentest \
 
 | 接口 | 用途 |
 | --- | --- |
-| `sapper research` | 产品画像、威胁边界、用例、执行历史、候选、复核、崩溃研判和报告 |
-| `sapper graph/fact/intent/done` | 通用事实与工作单的共享 JSON 图 |
+| `sapper research` | 产品画像、威胁边界、用例、执行历史、入口覆盖、漏洞复测、候选、复核、崩溃研判和报告 |
+| `sapper status/graph/show/doc/fact/intent/frontier/pick/claim/release/done/hint` | 通用事实、工作单摘要、分层详细文档、原子领取与持久提示的共享 JSON 图；与测试账本的 `research claim` 分开 |
 | `research run` | 运行工具并记录退出码、超时、输出哈希；证据检查后用 `research assess` 评定 |
 | `research diff` | 对照不同身份读取同一合成对象的响应 |
 | `research binary/source/crash` | radare2 静态分析、源码搜索、崩溃样本分组 |
 
-单一 [Dockerfile](docker/Dockerfile) 配置 REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
+单一 [Dockerfile](docker/Dockerfile) 配置 Claude/Codex CLI、REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
 
 构建文件合并了重复的 apt/pip 安装，移除了比赛平台、旧提示词和大词库。镜像尚未构建，本轮按要求不运行测试或访问真实目标，因此没有实测体积或运行结论。
 
