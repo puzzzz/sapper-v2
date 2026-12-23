@@ -4276,6 +4276,99 @@ sapper capture <peer>             # read recent output from an authorized peer p
 # --------------------------------------------------------------------------- #
 # argparse
 # --------------------------------------------------------------------------- #
+def cmd_research(args) -> int:
+    """Pentest research records; competition commands remain unchanged."""
+    import research
+
+    store = Store(Path(args.store))
+    action = args.action
+    try:
+        def input_path() -> Path:
+            if not args.file:
+                raise research.ResearchError(f"{action} needs --file")
+            return Path(args.file)
+
+        def item_id() -> str:
+            if not args.id:
+                raise research.ResearchError(f"{action} needs --id")
+            return args.id
+
+        if action == "init":
+            if not args.policy:
+                raise research.ResearchError("init needs --policy")
+            policy_path = Path(args.policy).resolve()
+            if store.root.resolve() in policy_path.parents:
+                raise research.ResearchError("policy must live outside the agent-writable graph")
+            policy = research.validate_policy(research._read(policy_path))
+            rs = research.ResearchStore(store)
+            if store.exists():
+                project = store.load_project()
+                if project["origin"] != "pentest" or rs.policy_ref.exists():
+                    raise research.ResearchError("graph already exists; use a fresh store for pentest mode")
+            else:
+                store.init(origin="pentest", goal=f"持续评估授权项目 {policy['id']}")
+            result = rs.init_policy(policy_path)
+        else:
+            store.require()
+            rs = research.ResearchStore(store)
+            if action == "status":
+                result = rs.status()
+            elif action == "policy-refresh":
+                result = rs.refresh_policy()
+            elif action == "profile":
+                result = rs.set_profile(research._read(input_path()))
+            elif action == "threat":
+                result = rs.set_threat(research._read(input_path()))
+            elif action == "case":
+                result, created = rs.propose_case(research._read(input_path()), args.creator)
+                result = {"case": result, "created": created}
+            elif action == "prioritize":
+                result = rs.prioritize_case(item_id(), research._read(input_path()))
+            elif action == "cases":
+                result = rs.list_cases()
+            elif action == "attempts":
+                result = rs.list_attempts(args.result)
+            elif action == "events":
+                result = rs.list_events(args.kind)
+            elif action == "candidates":
+                result = rs.list_candidates()
+            elif action == "claim":
+                result = rs.claim_case(item_id(), args.worker, args.reason, args.lease_seconds)
+            elif action == "finish":
+                result = rs.finish_attempt(item_id(), args.worker, research._read(input_path()))
+            elif action == "renew":
+                result = rs.renew_attempt(item_id(), args.worker, args.lease_seconds)
+            elif action == "reconcile":
+                result = {"interrupted_attempts": rs.reconcile()}
+            elif action == "history":
+                result = rs.attempt_history(item_id())
+            elif action == "artifact":
+                result = rs.save_artifact(input_path(), args.redacted)
+            elif action == "http":
+                import research_http
+                result = research_http.probe(rs, research._read(input_path()), args.worker)
+            elif action == "candidate":
+                result = rs.add_candidate(research._read(input_path()), args.creator)
+            elif action == "review":
+                result = rs.review_candidate(item_id(), research._read(input_path()), args.worker)
+            elif action == "report":
+                report = rs.report()
+                if args.output:
+                    path = Path(args.output)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(report, encoding="utf-8")
+                    result = {"report": str(path)}
+                else:
+                    print(report, end="")
+                    return 0
+            else:
+                raise research.ResearchError(f"unknown research action {action}")
+    except research.ResearchError as exc:
+        raise FGError(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sapper",
@@ -4284,6 +4377,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--store", default=DEFAULT_STORE, help=f"graph dir (default: {DEFAULT_STORE})")
     p.add_argument("--version", action="version", version=f"sapper {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
+
+    sp = sub.add_parser("research", help="persistent pentest research records")
+    sp.add_argument("action", choices=["init", "status", "policy-refresh", "profile", "threat", "case", "prioritize",
+                                      "cases", "attempts", "events", "candidates", "claim", "finish",
+                                      "renew", "reconcile", "history", "artifact", "http",
+                                      "candidate", "review", "report"])
+    sp.add_argument("--policy", help="operator-provided engagement policy (init)")
+    sp.add_argument("--file", help="JSON input or redacted artifact path")
+    sp.add_argument("--id", help="case, attempt or candidate id")
+    sp.add_argument("--creator", default="user")
+    sp.add_argument("--worker", default="user")
+    sp.add_argument("--reason", help="explicit reason for repeating a case")
+    sp.add_argument("--result", help="filter attempts by execution or security result")
+    sp.add_argument("--kind", help="filter events by kind")
+    sp.add_argument("--lease-seconds", type=int, default=900)
+    sp.add_argument("--redacted", action="store_true",
+                    help="confirm artifact was reviewed and redacted")
+    sp.add_argument("--output", help="write generated report to this path")
+    sp.set_defaults(func=cmd_research)
 
     sp = sub.add_parser("init", help="create a fact graph in --store")
     sp.add_argument("--origin", default="", help="where this task came from")

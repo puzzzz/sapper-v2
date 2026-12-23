@@ -17,6 +17,8 @@
 
 **⚠️ 仅限授权安全测试用途——见 [DISCLAIMER.md](DISCLAIMER.md)。**
 
+> 本分支新增实验性的 `SAPPER_MODE=pentest`：保留指挥官架构，加入产品画像、威胁模型、黑盒请求记录、测试账本和独立复核。使用方法与当前能力边界见[渗透研究运行手册](docs/PENTEST-RUNBOOK.zh-CN.md)；完整设计见[设计稿](docs/PENTEST-RESEARCH-HARNESS.zh-CN.md)。
+
 ## 60 秒认识 sapper
 
 https://github.com/user-attachments/assets/f300280a-4597-40a3-b036-8f235fbee00e

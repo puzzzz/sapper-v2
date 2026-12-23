@@ -17,6 +17,8 @@
 
 **⚠️ AUTHORIZED SECURITY TESTING ONLY — see [DISCLAIMER.md](DISCLAIMER.md).**
 
+> This branch adds an experimental `SAPPER_MODE=pentest` workflow while retaining the commander architecture. See the [Chinese runbook](docs/PENTEST-RUNBOOK.zh-CN.md) for usage and current limits, and the [design](docs/PENTEST-RESEARCH-HARNESS.zh-CN.md) for the full plan.
+
 ## Meet sapper in 60 seconds
 
 https://github.com/user-attachments/assets/1560dc0c-2c92-42b8-a42f-698848fb5878

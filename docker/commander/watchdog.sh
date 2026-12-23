@@ -26,6 +26,10 @@
 # re-send worker missions — the commander re-briefs amnesiac panes.
 set -o pipefail
 
+if [[ "${SAPPER_MODE:-ctf}" == "pentest" ]]; then
+  exec bash "${SAPPER_PENTEST_WATCHDOG:-/opt/sapper/docker/commander/watchdog-pentest.sh}" "$@"
+fi
+
 ROOT="${SAPPER_ROOT:-/work/runs}"
 LOG="$ROOT/drive.log"
 # Model tiers (SKILL 4.9): the commander runs SMART; each worker keeps the tier

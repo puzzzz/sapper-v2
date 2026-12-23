@@ -25,6 +25,10 @@
 #     create, guarded sapper init, next free -wN index derived from live panes
 set -o pipefail
 
+if [[ "${SAPPER_MODE:-ctf}" == "pentest" ]]; then
+  exec bash "${SAPPER_PENTEST_WORKER:-/opt/sapper/docker/commander/worker-pentest.sh}" "$@"
+fi
+
 ROOT="${SAPPER_ROOT:-/work/runs}"
 LOG="$ROOT/drive.log"
 # Model tiers & gateways (SKILL 4.9, final doctrine): ALL-IN FLAGSHIP.

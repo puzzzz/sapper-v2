@@ -18,6 +18,10 @@
 #   - invisible logs                             -> drive.log is tailed to stdout (docker logs)
 set -uo pipefail
 
+if [[ "${SAPPER_MODE:-ctf}" == "pentest" ]]; then
+  exec bash "${SAPPER_PENTEST_ENTRYPOINT:-/opt/sapper/docker/commander/entrypoint-pentest.sh}" "$@"
+fi
+
 log() { printf '[sapper-cmd] %s\n' "$*"; }
 die() { printf '[sapper-cmd] FATAL: %s\n' "$*" >&2; exit 1; }
 

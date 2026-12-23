@@ -32,6 +32,10 @@ RUN env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
 RUN npm install -g @openai/codex@0.42.0 --allow-scripts --omit=dev 2>/dev/null || \
     npm install -g @openai/codex@0.42.0 2>/dev/null || echo "WARN: codex install failed (claude-only mode)"
 COPY docker/commander/ /opt/sapper/docker/commander/
+# The base tmux image can be cached from an older build. Overlay the research
+# CLI and pentest prompts in this image so SAPPER_MODE=pentest is runnable.
+COPY lib/ /opt/sapper/lib/
+COPY templates/ /opt/sapper/templates/
 # kb overlay: this image's kb/ is FRESHER than the base image's (field entries
 # added late) — copy it over so commanders see the latest knowledge
 COPY kb/ /opt/sapper/kb/
@@ -39,9 +43,13 @@ COPY kb/ /opt/sapper/kb/
 RUN mkdir -p /home/agent/.codex \
     && cp /opt/sapper/docker/commander/codex-home/config.toml /home/agent/.codex/config.toml \
     && chown -R agent:agent /home/agent/.codex
-RUN chmod +x /opt/sapper/docker/commander/worker.sh \
+RUN chmod +x /opt/sapper/lib/sapper.py \
+             /opt/sapper/docker/commander/worker.sh \
              /opt/sapper/docker/commander/watchdog.sh \
              /opt/sapper/docker/commander/entrypoint.sh \
+             /opt/sapper/docker/commander/worker-pentest.sh \
+             /opt/sapper/docker/commander/watchdog-pentest.sh \
+             /opt/sapper/docker/commander/entrypoint-pentest.sh \
     && chown -R agent:agent /opt/sapper/docker/commander
 USER agent
 
