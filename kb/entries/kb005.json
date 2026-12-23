@@ -1,0 +1,13 @@
+{
+  "id": "kb005",
+  "title": "文件上传与解析路径",
+  "description": "检查上传后的存储、解析、访问和权限边界。",
+  "detail": "先用无害合成文件确认扩展名、MIME、存储位置、访问控制和后处理链。静态文件可访问不等于可执行；需要证明服务器实际解析或越权读取、写入，并记录版本、身份和最后一跳。",
+  "commands": [],
+  "tags": [
+    "upload",
+    "blackbox"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

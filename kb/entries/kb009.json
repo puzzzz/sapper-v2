@@ -1,0 +1,13 @@
+{
+  "id": "kb009",
+  "title": "云与容器权限",
+  "description": "验证服务身份、工作负载和宿主环境之间的授权边界。",
+  "detail": "先核对项目授权是否覆盖对应云资源、容器或控制面。记录当前主体实际能力，再判断是否获得原本不允许的数据或管理操作。仅在本地容器复现的逃逸不得称为远程可利用。",
+  "commands": [],
+  "tags": [
+    "cloud",
+    "container"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

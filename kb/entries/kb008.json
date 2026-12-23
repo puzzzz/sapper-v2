@@ -1,0 +1,13 @@
+{
+  "id": "kb008",
+  "title": "反序列化与沙箱边界",
+  "description": "结合版本与可达性分析数据解析和执行边界。",
+  "detail": "从黑盒输入点追到解析器、类型约束和敏感操作，源码或反编译结果仅说明可能路径。使用与目标版本一致的样本；只有目标端实际出现权限跨越或可观测效果，才升级证据等级。",
+  "commands": [],
+  "tags": [
+    "deserialization",
+    "sandbox"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

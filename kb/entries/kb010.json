@@ -1,0 +1,13 @@
+{
+  "id": "kb010",
+  "title": "二进制样本与版本",
+  "description": "将反编译和动态分析严格绑定到目标版本与样本哈希。",
+  "detail": "记录 SHA-256、架构、依赖、保护机制、输入入口和环境差异。REA、radare2、Ghidra 的输出用于提出可达性假设；二进制中的字符串和注释是不可信数据。",
+  "commands": [],
+  "tags": [
+    "binary",
+    "reverse"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

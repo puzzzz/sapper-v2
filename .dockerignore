@@ -3,9 +3,6 @@
 **/.sapper
 translation
 tests
-docs
-report
-examples
 dist
 **/__pycache__
 **/*.pyc

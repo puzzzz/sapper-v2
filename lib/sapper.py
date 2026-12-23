@@ -7,10 +7,13 @@ fcntl 文件锁。运行时只有持续渗透研究这一种工作流。
 from __future__ import annotations
 
 import argparse
+import difflib
 import fcntl
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -137,14 +140,29 @@ class Store:
         return candidate
 
     def list_facts(self) -> list[dict]:
-        return [read_json(path) for path in sorted(self.facts_dir.glob("*.json"))]
+        return self._list_nodes(self.facts_dir)
 
     def list_intents(self) -> list[dict]:
-        return [read_json(path) for path in sorted(self.intents_dir.glob("*.json"))]
+        return self._list_nodes(self.intents_dir)
+
+    def _list_nodes(self, directory: Path) -> list[dict]:
+        """保留可读历史；坏节点交给 validate 报告，不使整轮工作中断。"""
+        result = []
+        for path in sorted(directory.glob("*.json")):
+            try:
+                node = read_json(path)
+                if node.get("id") != path.stem:
+                    raise FGError("文件名与节点 ID 不一致")
+                result.append(node)
+            except FGError as exc:
+                print(f"sapper: 警告：跳过损坏节点 {path}：{exc}", file=sys.stderr)
+        return result
 
     def frontier(self) -> list[dict]:
+        fact_ids = {fact["id"] for fact in self.list_facts()}
         return [intent for intent in self.list_intents()
-                if intent.get("to") is None and not intent.get("worker")]
+                if intent.get("to") is None and not intent.get("worker")
+                and set(intent.get("from", [])).issubset(fact_ids)]
 
     def _load_intent(self, intent_id: str) -> tuple[Path, dict]:
         if not NODE_ID.fullmatch(intent_id):
@@ -162,6 +180,8 @@ class Store:
             path, intent = self._load_intent(intent_id)
             if intent.get("to") is not None:
                 raise FGError("工作单已经结束")
+            if not set(intent.get("from", [])).issubset({fact["id"] for fact in self.list_facts()}):
+                raise FGError("工作单依赖的事实缺失")
             owner = intent.get("worker")
             if owner and owner != worker:
                 raise FGError(f"工作单已由 {owner} 领取")
@@ -187,9 +207,15 @@ class Store:
         if worker is not None and not worker.strip():
             raise FGError("领取工作单需要工作者名称")
         with self.locked():
+            fact_ids = {fact["id"] for fact in self.list_facts()}
             for path in sorted(self.intents_dir.glob("*.json")):
-                intent = read_json(path)
+                try:
+                    intent = read_json(path)
+                except FGError:
+                    continue
                 if intent.get("to") is not None or intent.get("worker"):
+                    continue
+                if not set(intent.get("from", [])).issubset(fact_ids):
                     continue
                 if worker:
                     intent.update({"worker": worker.strip(), "status": "claimed"})
@@ -198,7 +224,7 @@ class Store:
         raise FGError("没有可领取的工作单")
 
     def list_hints(self) -> list[dict]:
-        return [read_json(path) for path in sorted(self.hints_dir.glob("*.json"))]
+        return self._list_nodes(self.hints_dir)
 
     def add_hint(self, content: str, creator: str) -> dict:
         if not isinstance(content, str) or not content.strip() or not isinstance(creator, str) or not creator.strip():
@@ -230,11 +256,14 @@ class Store:
             return fact
 
     def add_intent(self, from_ids: list[str], description: str, creator: str,
-                   title: str | None = None, doc: str | None = None) -> dict:
+                   title: str | None = None, doc: str | None = None,
+                   asset_id: str | None = None) -> dict:
         if not description.strip() or not creator.strip():
             raise FGError("工作单需要说明和创建者")
         if not isinstance(from_ids, list) or any(not NODE_ID.fullmatch(fid) for fid in from_ids):
             raise FGError("工作单的 from_ids 必须是事实 ID")
+        if asset_id is not None and not re.fullmatch(r"[A-Za-z0-9_.-]+", asset_id):
+            raise FGError("工作单资产 ID 无效")
         with self.locked():
             facts = {fact["id"] for fact in self.list_facts()}
             if any(fid not in facts or fid == "goal" for fid in from_ids):
@@ -243,6 +272,7 @@ class Store:
             intent = {"id": iid, "from": list(dict.fromkeys(from_ids)), "to": None,
                       "description": description.strip(), "creator": creator.strip(),
                       "title": title.strip() if title else None, "doc": doc.strip() if doc else None,
+                      "asset_id": asset_id,
                       "worker": None, "status": "open", "created_at": now_iso()}
             atomic_write_json(self.intents_dir / f"{iid}.json", intent)
             return intent
@@ -352,16 +382,288 @@ def cmd_doc(args) -> int:
     store.require()
     if not NODE_ID.fullmatch(args.id):
         raise FGError("节点 ID 无效")
+    operations = sum((args.set is not None, bool(args.set_file), args.edit))
+    if operations > 1:
+        raise FGError("--set、--set-file 和 --edit 只能使用一个")
     for kind in ("fact", "intent"):
         directory = store.facts_dir if kind == "fact" else store.intents_dir
         path = directory / f"{args.id}.json"
         if path.exists():
             node = read_json(path)
+            if operations:
+                if args.set_file:
+                    try:
+                        new_doc = Path(args.set_file).read_text(encoding="utf-8")
+                    except OSError as exc:
+                        raise FGError(f"无法读取文档文件：{exc}") from exc
+                elif args.edit:
+                    descriptor, name = tempfile.mkstemp(prefix="sapper-doc-", suffix=".md")
+                    try:
+                        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                            stream.write(node.get("doc") or "")
+                        editor = shlex.split(os.environ.get("EDITOR") or os.environ.get("VISUAL") or "vi")
+                        if not editor:
+                            raise FGError("编辑器命令为空")
+                        subprocess.run([*editor, name], check=True)
+                        new_doc = Path(name).read_text(encoding="utf-8")
+                    except (OSError, subprocess.CalledProcessError) as exc:
+                        raise FGError(f"编辑文档失败：{exc}") from exc
+                    finally:
+                        Path(name).unlink(missing_ok=True)
+                else:
+                    new_doc = args.set
+                with store.locked():
+                    latest = read_json(path)
+                    if latest.get("doc") != node.get("doc"):
+                        raise FGError("文档已由其他工作者更新；请重新读取后再写入")
+                    latest["doc"] = new_doc.strip() or None
+                    atomic_write_json(path, latest)
+                print(f"已更新 {args.id} 的详细文档")
+                return 0
             if not node.get("doc"):
                 raise FGError(f"节点 {args.id} 没有详细文档")
             print(node["doc"])
             return 0
     raise FGError(f"节点不存在：{args.id}")
+
+
+def _recall_tokens(value: str) -> set[str]:
+    result = set()
+    for word in re.findall(r"[\w一-鿿]+", value.lower()):
+        if any("一" <= char <= "鿿" for char in word):
+            result.update(word)
+        else:
+            result.add(word)
+    return result
+
+
+def recall_nodes(store: Store, query: str, limit: int = 5, kind: str = "all") -> list[dict]:
+    query_tokens = _recall_tokens(query)
+    if not query_tokens:
+        return []
+    nodes = []
+    if kind in ("all", "fact"):
+        nodes.extend(("fact", node) for node in store.list_facts() if node.get("id") != "goal")
+    if kind in ("all", "intent"):
+        nodes.extend(("intent", node) for node in store.list_intents())
+    matches = []
+    for node_kind, node in nodes:
+        title = str(node.get("title") or "")
+        description = str(node.get("description") or "")
+        haystack = f"{title} {title} {description}".lower()
+        overlap = len(query_tokens & _recall_tokens(haystack))
+        ratio = difflib.SequenceMatcher(None, query.lower(), haystack).ratio()
+        score = (overlap / len(query_tokens) + 0.2 * ratio) if overlap else (ratio if ratio >= 0.45 else 0)
+        if score > 0:
+            matches.append({"id": node["id"], "kind": node_kind, "title": node.get("title"),
+                            "description": description, "has_doc": bool(node.get("doc")),
+                            "score": round(score, 3)})
+    matches.sort(key=lambda item: (-item["score"], item["id"]))
+    return matches[:limit]
+
+
+def cmd_recall(args) -> int:
+    store = Store(Path(args.store))
+    store.require()
+    if args.limit < 1 or args.limit > 100:
+        raise FGError("--limit 必须在 1 至 100 之间")
+    matches = recall_nodes(store, args.query, args.limit, args.kind)
+    if args.json:
+        print(json.dumps(matches, ensure_ascii=False, indent=2))
+    else:
+        for item in matches:
+            print(f"{item['id']} [{item['kind']}] {item['title'] or item['description']}  分数={item['score']:.3f}")
+        if not matches:
+            print("没有找到相似的既往记录")
+    return 0
+
+
+def cmd_validate(args) -> int:
+    store = Store(Path(args.store))
+    store.require()
+    errors = []
+    project = store.load_project()
+    if project.get("status") != "active":
+        errors.append("长期项目状态应为 active")
+    nodes = {}
+    for kind, directory in (("fact", store.facts_dir), ("intent", store.intents_dir),
+                            ("hint", store.hints_dir)):
+        nodes[kind] = {}
+        for path in sorted(directory.glob("*.json")):
+            try:
+                node = read_json(path)
+                if node.get("id") != path.stem or not NODE_ID.fullmatch(str(node.get("id", ""))):
+                    raise FGError("文件名或节点 ID 无效")
+                nodes[kind][node["id"]] = node
+            except FGError as exc:
+                errors.append(f"{path}: {exc}")
+    facts = nodes["fact"]
+    intents = nodes["intent"]
+    if "goal" not in facts or facts["goal"].get("description") != project.get("goal"):
+        errors.append("项目目标事实缺失或与项目目标不一致")
+    for intent_id, intent in intents.items():
+        sources = intent.get("from")
+        if not isinstance(sources, list) or any(fid not in facts or fid == "goal" for fid in sources):
+            errors.append(f"{intent_id}: from 引用了不存在的事实")
+        target = intent.get("to")
+        if target is not None and (target not in facts or facts[target].get("source_intent") != intent_id):
+            errors.append(f"{intent_id}: 结果事实或反向引用无效")
+    for fact_id, fact in facts.items():
+        source = fact.get("source_intent")
+        if source is not None and (source not in intents or intents[source].get("to") != fact_id):
+            errors.append(f"{fact_id}: 来源工作单或反向引用无效")
+    for error in errors:
+        print(error)
+    print(f"图检查：{len(errors)} 个问题")
+    return 1 if errors else 0
+
+
+def cmd_setup(args) -> int:
+    from project_hooks import read_settings, update
+    from research import ResearchStore, ResearchError, validate_policy
+
+    project_dir = Path.cwd()
+    store = Store(Path(args.store))
+    settings = project_dir / ".claude" / "settings.json"
+    try:
+        read_settings(settings)
+        policy_path = Path(args.policy).resolve()
+        policy = validate_policy(read_json(policy_path))
+        if store.root.resolve() in policy_path.parents:
+            raise FGError("项目配置文件必须位于账本目录之外")
+        if not store.exists():
+            store.init("pentest", f"持续评估授权项目 {policy['id']}")
+        rs = ResearchStore(store)
+        if not rs.policy_ref.exists():
+            rs.init_policy(policy_path)
+        else:
+            current, _ = rs.load_policy()
+            if current["id"] != policy["id"]:
+                raise FGError("现有账本的项目 ID 与配置文件不一致")
+        update(project_dir, True)
+    except (OSError, ValueError, ResearchError) as exc:
+        raise FGError(str(exc)) from exc
+    if args.agents:
+        agents = project_dir / "AGENTS.md"
+        if not agents.exists():
+            source = Path(__file__).resolve().parent.parent / "AGENTS.md"
+            agents.write_text("<!-- SAPPER_PENTEST_GENERATED -->\n" + source.read_text(encoding="utf-8"), encoding="utf-8")
+    print(f"已启用项目级长期记忆：{store.root}")
+    return 0
+
+
+def cmd_teardown(args) -> int:
+    from project_hooks import update
+
+    try:
+        update(Path.cwd(), False)
+    except (OSError, ValueError) as exc:
+        raise FGError(str(exc)) from exc
+    agents = Path.cwd() / "AGENTS.md"
+    if agents.exists() and agents.read_text(encoding="utf-8").startswith("<!-- SAPPER_PENTEST_GENERATED -->"):
+        agents.unlink()
+    print("已停用当前目录的 Sapper 项目钩子；研究账本保留")
+    return 0
+
+
+def cmd_dispatch(args) -> int:
+    from graph_agents import AgentError, dispatch
+
+    store = Store(Path(args.store))
+    store.require()
+    try:
+        result = dispatch(store, args)
+    except AgentError as exc:
+        raise FGError(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 1 if args.target == "verify" and result.get("verified") is False else 0
+
+
+def cmd_auto(args) -> int:
+    from graph_agents import AgentError, auto
+
+    store = Store(Path(args.store))
+    store.require()
+    try:
+        result = auto(store, args)
+    except AgentError as exc:
+        raise FGError(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("status") in ("handoff", None) else 1
+
+
+def cmd_brainstorm_pick(args) -> int:
+    from graph_agents import AgentError, brainstorm_pick
+
+    store = Store(Path(args.store))
+    store.require()
+    try:
+        result = brainstorm_pick(store, args.id, args.worker)
+    except AgentError as exc:
+        raise FGError(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_kb(args) -> int:
+    from kb import KBError, KnowledgeBase, import_markdown
+
+    base = Path(args.root) if args.root else KnowledgeBase.default_root()
+    kb = KnowledgeBase(base)
+    try:
+        if args.action == "root":
+            print(kb.root)
+            return 0
+        if args.action == "list":
+            result = [{"id": item["id"], "title": item.get("title"),
+                       "tags": item.get("tags", [])} for item in kb.list_entries()]
+        elif args.action == "search":
+            if not args.value:
+                raise KBError("search 需要查询词")
+            result = kb.search(args.value, args.tag, args.limit)
+        elif args.action == "show":
+            if not args.value:
+                raise KBError("show 需要条目 ID")
+            result = kb.get(args.value)
+        elif args.action == "add":
+            if not args.file:
+                raise KBError("add 需要 --file JSON")
+            value = read_json(Path(args.file))
+            result = kb.add(value.get("title", ""), value.get("description", ""),
+                            value.get("detail", ""), value.get("commands", []),
+                            value.get("tags", []), value.get("source", ""))
+        elif args.action == "import":
+            if not args.file:
+                raise KBError("import 需要 --file Markdown")
+            value = import_markdown(Path(args.file), [args.tag] if args.tag else [], args.source or "")
+            result = kb.add(**value)
+        else:
+            raise KBError("未知知识库操作")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (KBError, OSError, ValueError) as exc:
+        raise FGError(str(exc)) from exc
+
+
+def cmd_view(args) -> int:
+    from graph_view import render, serve, snapshot
+
+    store = Store(Path(args.store))
+    store.require()
+    if args.serve:
+        try:
+            serve(store, args.host, args.port)
+        except (OSError, ValueError) as exc:
+            raise FGError(str(exc)) from exc
+    elif args.print:
+        print(render(store))
+    else:
+        try:
+            path = snapshot(store, Path(args.out) if args.out else store.root.parent / "sapper-graph.html")
+        except OSError as exc:
+            raise FGError(f"无法写入事实图页面：{exc}") from exc
+        print(f"已写入只读事实图：{path}")
+    return 0
 
 
 def cmd_fact(args) -> int:
@@ -386,7 +688,7 @@ def cmd_intent(args) -> int:
     store.require()
     from_ids = [part for value in args.from_ids for part in re.split(r"[,\s]+", value) if part]
     result = store.add_intent(from_ids, args.description, args.creator,
-                              args.title, read_doc_arg(args))
+                              args.title, read_doc_arg(args), args.asset)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -615,7 +917,24 @@ def build_parser() -> argparse.ArgumentParser:
     show_parser.set_defaults(func=cmd_show)
     doc_parser = commands.add_parser("doc", help="读取事实或工作单的详细文档")
     doc_parser.add_argument("id")
+    doc_parser.add_argument("--set", help="补写或替换详细文档")
+    doc_parser.add_argument("--set-file", help="从文件补写详细文档")
+    doc_parser.add_argument("--edit", action="store_true", help="用本地编辑器修改详细文档")
     doc_parser.set_defaults(func=cmd_doc)
+    recall_parser = commands.add_parser("recall", help="按标题和摘要检索相似既往工作")
+    recall_parser.add_argument("query")
+    recall_parser.add_argument("--kind", choices=["all", "fact", "intent"], default="all")
+    recall_parser.add_argument("--limit", type=int, default=5)
+    recall_parser.add_argument("--json", action="store_true")
+    recall_parser.set_defaults(func=cmd_recall)
+    validate_parser = commands.add_parser("validate", help="按需诊断事实图损坏和悬空引用")
+    validate_parser.set_defaults(func=cmd_validate)
+    setup_parser = commands.add_parser("setup", help="为当前 pentest 项目启用项目级上下文钩子")
+    setup_parser.add_argument("--policy", required=True, help="项目配置文件路径")
+    setup_parser.add_argument("--agents", action="store_true", help="在没有 AGENTS.md 时写入中文说明")
+    setup_parser.set_defaults(func=cmd_setup)
+    teardown_parser = commands.add_parser("teardown", help="停用当前目录的项目级钩子，保留账本")
+    teardown_parser.set_defaults(func=cmd_teardown)
     fact_parser = commands.add_parser("fact", help="记录已确认的渗透研究观察")
     fact_parser.add_argument("description")
     fact_parser.add_argument("--title", "-t", help="简短中文标题")
@@ -631,6 +950,7 @@ def build_parser() -> argparse.ArgumentParser:
     intent_parser.add_argument("--doc", help="详细任务说明")
     intent_parser.add_argument("--doc-file", help="从文件读取详细任务说明")
     intent_parser.add_argument("--from", dest="from_ids", action="append", default=[])
+    intent_parser.add_argument("--asset", help="限定工作单所属的授权资产")
     intent_parser.add_argument("--creator", default="user")
     intent_parser.set_defaults(func=cmd_intent)
     frontier_parser = commands.add_parser("frontier", help="列出未领取的共享工作单")
@@ -662,6 +982,53 @@ def build_parser() -> argparse.ArgumentParser:
     hint_parser.add_argument("--creator", default="user")
     hint_parser.add_argument("--list", action="store_true")
     hint_parser.set_defaults(func=cmd_hint)
+    dispatch_parser = commands.add_parser("dispatch", help="结构化规划、执行、复核或盲点审查")
+    dispatch_parser.add_argument("target", help="reason、brainstorm、blindspot、verify 或工作单 ID")
+    dispatch_parser.add_argument("--intent", help="verify 时指定工作单 ID")
+    dispatch_parser.add_argument("--asset", help="限定本轮资产")
+    dispatch_parser.add_argument("--engine", choices=["claude", "codex"], default="claude")
+    dispatch_parser.add_argument("--model", default="")
+    dispatch_parser.add_argument("--codex-provider", default="", help="Codex 已配置的 model_provider 名称")
+    dispatch_parser.add_argument("--timeout", type=int, default=600)
+    dispatch_parser.add_argument("--worker", default="")
+    dispatch_parser.add_argument("--role-file")
+    dispatch_parser.add_argument("--mission-file")
+    dispatch_parser.add_argument("--dry-run", action="store_true")
+    dispatch_parser.set_defaults(func=cmd_dispatch)
+    brainstorm_parser = commands.add_parser("brainstorm-pick", help="将一个待选研究方案转为工作单")
+    brainstorm_parser.add_argument("id")
+    brainstorm_parser.add_argument("--worker", default="user")
+    brainstorm_parser.set_defaults(func=cmd_brainstorm_pick)
+    kb_parser = commands.add_parser("kb", help="离线渗透研究参考；内容需按当前目标核实")
+    kb_parser.add_argument("action", choices=["search", "show", "list", "add", "import", "root"])
+    kb_parser.add_argument("value", nargs="?", help="查询词或条目 ID")
+    kb_parser.add_argument("--root")
+    kb_parser.add_argument("--tag")
+    kb_parser.add_argument("--limit", type=int, default=5)
+    kb_parser.add_argument("--file")
+    kb_parser.add_argument("--source")
+    kb_parser.set_defaults(func=cmd_kb)
+    view_parser = commands.add_parser("view", help="生成或在本机展示只读事实图页面")
+    view_parser.add_argument("--serve", action="store_true")
+    view_parser.add_argument("--print", action="store_true")
+    view_parser.add_argument("--out")
+    view_parser.add_argument("--host", default="127.0.0.1")
+    view_parser.add_argument("--port", type=int, default=8765)
+    view_parser.set_defaults(func=cmd_view)
+    auto_parser = commands.add_parser("auto", help="对单一授权资产运行有界研究闭环并交接")
+    auto_parser.add_argument("--asset", required=True)
+    auto_parser.add_argument("--minutes", type=int, default=15)
+    auto_parser.add_argument("--max-cycles", type=int, default=6)
+    auto_parser.add_argument("--max-intents-per-cycle", type=int, default=2)
+    auto_parser.add_argument("--engine", choices=["claude", "codex"], default="claude")
+    auto_parser.add_argument("--model", default="")
+    auto_parser.add_argument("--codex-provider", default="", help="Codex 已配置的 model_provider 名称")
+    auto_parser.add_argument("--timeout", type=int, default=600)
+    auto_parser.add_argument("--worker", default="")
+    auto_parser.add_argument("--role-file")
+    auto_parser.add_argument("--mission-file")
+    auto_parser.add_argument("--dry-run", action="store_true")
+    auto_parser.set_defaults(func=cmd_auto, target="reason", intent=None)
     return parser
 
 

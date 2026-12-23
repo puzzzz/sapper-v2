@@ -1,0 +1,13 @@
+{
+  "id": "kb002",
+  "title": "身份与权限矩阵",
+  "description": "用无权限、低权限、高权限和后台权限定义预期行为。",
+  "detail": "先记录各身份允许操作、对象归属和跨租户边界；同级账号访问对方私有资源也可能越权。比较预期拒绝与实际允许，并写明原权限与新增能力。高权限执行原有功能不算漏洞。",
+  "commands": [],
+  "tags": [
+    "auth",
+    "threat"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

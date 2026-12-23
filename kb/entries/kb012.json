@@ -1,0 +1,13 @@
+{
+  "id": "kb012",
+  "title": "源码辅助分析",
+  "description": "源码用于解释黑盒现象并缩小验证范围。",
+  "detail": "以入口、身份和敏感操作为问题，追踪路由、鉴权点、数据流和异常处理。记录 Git 修订和运行条件；静态告警仅为假设，需黑盒或可执行路径证据验证。",
+  "commands": [],
+  "tags": [
+    "source",
+    "whitebox"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "kb015",
+  "title": "历史召回与避免重复",
+  "description": "先查相似事实、用例和失败尝试，再提出新实验。",
+  "detail": "使用 sapper recall 查标题与摘要，sapper doc 读详细背景，research cases/history 查逐次目标动作。相同逻辑用例已有阴性时，只有版本、身份或前置条件变化才建立新变体。",
+  "commands": [],
+  "tags": [
+    "memory",
+    "dedup"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

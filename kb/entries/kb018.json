@@ -1,0 +1,13 @@
+{
+  "id": "kb018",
+  "title": "测试记录与报告",
+  "description": "成功、阴性、失败和中断都进入同一项目账本。",
+  "detail": "每个逻辑用例关联逐次尝试、证据哈希和目标版本；报告列出原权限、新增能力、入口类别、最后一跳、复现环境、反证和修复建议。阶段性报告不结束长任务。",
+  "commands": [],
+  "tags": [
+    "report",
+    "evidence"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

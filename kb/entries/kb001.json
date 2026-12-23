@@ -1,0 +1,13 @@
+{
+  "id": "kb001",
+  "title": "产品画像与信息收集",
+  "description": "先确定产品、版本、部署和获准资产，再规划测试。",
+  "detail": "记录来源、观察时间和置信度；区分公开资料、目标响应与推断。域名、子域和第三方服务仅为线索，只有项目配置内资产可做目标动作。把版本变化、默认角色、租户模型、关键业务数据和历史修复串成可检验假设。",
+  "commands": [],
+  "tags": [
+    "recon",
+    "product"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

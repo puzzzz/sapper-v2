@@ -1,0 +1,13 @@
+{
+  "id": "kb007",
+  "title": "会话与令牌边界",
+  "description": "检查会话绑定、注销、重放和身份切换。",
+  "detail": "使用授权测试账号验证令牌是否与用户、租户、设备或敏感操作绑定；密码重置和会话失效要记录时间与条件。不要把令牌明文写入共享图，只保留保险库引用或脱敏证据。",
+  "commands": [],
+  "tags": [
+    "session",
+    "auth"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

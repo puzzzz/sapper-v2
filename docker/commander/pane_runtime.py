@@ -39,6 +39,18 @@ def command(metadata: dict, model: str, resume: bool) -> list[str]:
     engine = metadata["engine"]
     mode = metadata["mode"]
     prompt = metadata["resume_prompt"] if resume else metadata["prompt"]
+    if metadata.get("auto_loop") == "1":
+        result = [os.environ.get("SAPPER_BIN", "sapper"), "--store", metadata["store"],
+                  "auto", "--asset", metadata["asset_id"], "--minutes", metadata["minutes"],
+                  "--engine", engine, "--worker", metadata["pane"],
+                  "--mission-file", metadata["mission_file"]]
+        if Path(metadata["role_file"]).is_file():
+            result += ["--role-file", metadata["role_file"]]
+        if model:
+            result += ["--model", model]
+        if engine == "codex" and metadata.get("gateway", "default") != "default":
+            result += ["--codex-provider", metadata["gateway"]]
+        return result
     if engine == "claude":
         result = ["claude"]
         if model:
@@ -107,10 +119,21 @@ def run(directory: Path, resume_requested: bool) -> None:
                 stream = Thread(target=forward, daemon=True)
                 stream.start()
                 try:
-                    code = process.wait(timeout=int(metadata["minutes"]) * 60)
+                    allowance = 30 if metadata.get("auto_loop") == "1" else 0
+                    code = process.wait(timeout=int(metadata["minutes"]) * 60 + allowance)
                     status = "completed" if code == 0 else "failed"
                 except subprocess.TimeoutExpired:
                     status = "timed_out"
+                    child_marker = directory / ".active-dispatch-pgid"
+                    try:
+                        child_group = int(child_marker.read_text(encoding="ascii"))
+                    except (OSError, ValueError):
+                        child_group = None
+                    if child_group:
+                        try:
+                            os.killpg(child_group, signal.SIGINT)
+                        except ProcessLookupError:
+                            pass
                     try:
                         os.killpg(process.pid, signal.SIGINT)
                     except ProcessLookupError:
@@ -118,11 +141,17 @@ def run(directory: Path, resume_requested: bool) -> None:
                     try:
                         process.wait(timeout=15)
                     except subprocess.TimeoutExpired:
+                        if child_group:
+                            try:
+                                os.killpg(child_group, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
                         try:
                             os.killpg(process.pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
                         process.wait()
+                    child_marker.unlink(missing_ok=True)
                     code = 124
                 stream.join(timeout=5)
         else:

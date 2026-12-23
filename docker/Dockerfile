@@ -22,33 +22,42 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq unzip zip file xxd less vim \
         procps psmisc lsof iproute2 iputils-ping net-tools tcpdump \
-        python3 python3-pip libatomic1 \
+        python3 python3-pip libatomic1 libgmp-dev libmpfr-dev libmpc-dev \
         tmux ripgrep binutils patchelf cpio \
         gdb checksec radare2 ghidra afl++ qemu-user \
         netcat-traditional socat dnsutils whois openssl \
-        nmap masscan whatweb wafw00f nikto gobuster ffuf wfuzz sqlmap nuclei \
+        nmap masscan whatweb wafw00f nikto gobuster ffuf dirb wfuzz sqlmap nuclei hydra \
+        binwalk exiftool redis-tools default-mysql-client postgresql-client \
+        smbclient smbmap ldap-utils enum4linux responder impacket-scripts seclists \
         proxychains4 ruby \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /usr/share/seclists/IOCs /usr/share/seclists/Misc
 
 RUN pip3 install --no-cache-dir --break-system-packages \
-        pwntools ROPgadget ropper pycryptodome sympy \
+        requests pyjwt "unicorn==2.0.1.post1" pwntools ROPgadget ropper pycryptodome sympy \
     && gem install one_gadget --no-document \
     && npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code @openai/codex \
     && npm install -g rea-agents@6.9.0 \
     && npm cache clean --force
+RUN pip3 install --no-cache-dir --break-system-packages gmpy2 z3-solver \
+    || echo '可选的 gmpy2/z3 未安装；其余镜像构建继续'
 
 COPY lib/ /opt/sapper/lib/
 COPY templates/pentest/ /opt/sapper/templates/pentest/
+COPY kb/ /opt/sapper/kb/
+COPY skill/ /opt/sapper/skill/
 COPY docker/commander/ /opt/sapper/docker/commander/
 COPY skills/pwn-chain/ /opt/sapper/skills/pwn-chain/
 COPY skills/rea/ /opt/sapper/skills/rea/
-COPY README.md LICENSE AGENTS.md /opt/sapper/
+COPY docs/ /opt/sapper/docs/
+COPY report/ /opt/sapper/report/
+COPY README.md LICENSE AGENTS.md SKILL.md /opt/sapper/
 
 RUN useradd -m -s /bin/bash agent \
     && mkdir -p /work/runs /home/agent/.local/bin /home/agent/.claude/skills \
     && ln -s /opt/sapper/lib/sapper.py /home/agent/.local/bin/sapper \
     && ln -s /opt/sapper/skills/pwn-chain /home/agent/.claude/skills/pwn-chain \
     && ln -s /opt/sapper/skills/rea /home/agent/.claude/skills/rea \
+    && ln -s /opt/sapper/skill /home/agent/.claude/skills/sapper-setup \
     && chmod +x /opt/sapper/lib/sapper.py \
              /opt/sapper/docker/commander/entrypoint.sh \
              /opt/sapper/docker/commander/worker.sh \

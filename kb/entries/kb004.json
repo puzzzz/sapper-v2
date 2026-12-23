@@ -1,0 +1,13 @@
+{
+  "id": "kb004",
+  "title": "服务端请求与本地入口",
+  "description": "区分直接远程触发、仅本地入口和需要前置链的路径。",
+  "detail": "记录请求发起主体、可达地址、解析目标与重定向。127.0.0.1 或私网入口若仅在本地复现，应保持 local_only；找到并验证远程转发链之后，再建立独立的远程用例。SSH 用于取证不能冒充登录前触发。",
+  "commands": [],
+  "tags": [
+    "ssrf",
+    "boundary"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "kb013",
+  "title": "利用链与最后一跳",
+  "description": "逐跳记录从原权限到新增能力的证据。",
+  "detail": "利用链中每个前提、身份、版本、入口和结果关联独立尝试。最后一跳未实际打通时停留在候选；只在本地证明时标记 local_only。L1–L4 是证据完成度，不是严重度。",
+  "commands": [],
+  "tags": [
+    "exploit",
+    "evidence"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

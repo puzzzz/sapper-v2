@@ -1,0 +1,13 @@
+{
+  "id": "kb016",
+  "title": "组件漏洞情报核实",
+  "description": "先确认产品与精确版本，再查权威公告和修复条件。",
+  "detail": "离线 CVE 清单会过期；外部情报需记录来源日期、受影响版本、配置前提和目标可达性。扫描器命中只能形成候选，不能直接写为已确认 finding。",
+  "commands": [],
+  "tags": [
+    "cve",
+    "recon"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

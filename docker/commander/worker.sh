@@ -70,9 +70,9 @@ PY
 
 cmd_spawn() {
   local asset=${1:-} role=blackbox role_name mission="" tier=soldier tier_name tier_guidance
-  local engine="${SAPPER_ENGINE:-claude}" gateway="${SAPPER_GATEWAY:-default}" gateway_set=0 mode=tui minutes=10 minutes_set=0
+  local engine="${SAPPER_ENGINE:-claude}" gateway="${SAPPER_GATEWAY:-default}" gateway_set=0 mode=tui minutes=10 minutes_set=0 auto_loop=0
   local model_override="" selected_model="" pane_name="" arg state n pane dir role_file prompt resume_prompt
-  [[ -n "$asset" ]] || die 1 '用法：worker.sh spawn <资产ID> [--tier scout|soldier|general] [--role <角色>] [--mission "任务"] [-p --minutes N] [--engine claude|codex] [--gw <网关>] [--model <模型>] [--name <窗口名>]'
+  [[ -n "$asset" ]] || die 1 '用法：worker.sh spawn <资产ID> [--tier scout|soldier|general] [--role <角色>] [--mission "任务"] [-p --minutes N [--auto]] [--engine claude|codex] [--gw <网关>] [--model <模型>] [--name <窗口名>]'
   shift
   while (( $# )); do
     arg=$1; shift
@@ -85,6 +85,7 @@ cmd_spawn() {
       --engine) (( $# )) || die 1 '--engine 需要 claude 或 codex'; engine=$1; shift ;;
       --gw) (( $# )) || die 1 '--gw 需要网关名'; gateway=$1; gateway_set=1; shift ;;
       -p|--p|--bounded) mode=bounded ;;
+      --auto) auto_loop=1 ;;
       --tui) mode=tui ;;
       --minutes) (( $# )) || die 1 '--minutes 需要正整数'; minutes=$1; minutes_set=1; shift ;;
       --name) (( $# )) || die 1 '--name 需要窗口名'; pane_name=$1; shift ;;
@@ -100,6 +101,9 @@ cmd_spawn() {
     || die 1 '--minutes 必须为 1–1440 的整数'
   if [[ "$mode" == tui && $minutes_set -eq 1 ]]; then
     die 1 '--minutes 仅适用于 -p 限时任务；持续 TUI 不会按时自动结束'
+  fi
+  if [[ "$mode" != bounded && $auto_loop -eq 1 ]]; then
+    die 1 '--auto 仅适用于 -p 限时工作者'
   fi
   [[ -z "$pane_name" || "$pane_name" =~ ^[A-Za-z][A-Za-z0-9_-]{0,39}$ ]] \
     || die 1 '--name 必须是安全的 tmux 窗口名'
@@ -170,6 +174,8 @@ cmd_spawn() {
   cp /opt/sapper/AGENTS.md "$dir/CLAUDE.md"
   printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' \
     > "$dir/.claude/settings.json"
+  python3 /opt/sapper/lib/project_hooks.py enable "$dir" >/dev/null \
+    || die 1 '无法安装工作者项目级上下文钩子'
   python3 - "$dir" <<'PYTRUST'
 import json, os, sys
 path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")
@@ -186,6 +192,7 @@ PYTRUST
   printf '%s\n' "$asset" > "$dir/.asset-id"
   printf '%s\n' "$pane" > "$dir/.pane-name"
   printf '%s\n' "$mode" > "$dir/.mode"
+  printf '%s\n' "$auto_loop" > "$dir/.auto-loop"
   printf '%s\n' "$engine" > "$dir/.engine"
   printf '%s\n' "$gateway" > "$dir/.gateway"
   if [[ -f "$role_file" ]]; then
@@ -193,15 +200,16 @@ PYTRUST
   else
     prompt="请阅读 $dir/AGENTS.md 和 $dir/.mission.txt。你是获准资产 $asset 的${tier_name}，本轮专业分工为${role_name}，具体职责由任务文件定义。${tier_guidance}"
   fi
-  prompt+="先阅读 $STORE/engagement-ref.json，再用 $SAPPER --store $STORE graph 读取共享事实图中的提示、求助和汇报，运行 $SAPPER --store $STORE research status 并查询相关用例历史。只在当前项目范围内工作；每次测试及其结果都写入账本。卡住时用 /opt/sapper/docker/commander/worker.sh signal HELP 留下事实图求助；阶段成果用 REPORT。TUI 任务完成后先汇报和交接，再创建当前目录的 .worker-done；限时任务结束前写下发现和下一步。"
+  prompt+="先阅读 $STORE/engagement-ref.json，再用 $SAPPER --store $STORE graph 读取共享事实图中的提示、求助和汇报，运行 $SAPPER --store $STORE research status，并用 recall、kb search 和相关用例历史避免重复。只在当前项目范围内工作；每次测试及其结果都写入账本。卡住时用 /opt/sapper/docker/commander/worker.sh signal HELP 留下事实图求助；阶段成果用 REPORT。TUI 任务完成后先汇报和交接，再创建当前目录的 .worker-done；限时任务结束前写下发现和下一步。"
   resume_prompt="你从异常退出恢复，继续资产 $asset 的${role_name}任务。先阅读 $dir/.mission.txt、$STORE/engagement-ref.json、交接和测试账本，核对可能已产生的目标副作用，再决定下一步；不要重复已完成的测试。"
   python3 - "$dir" "$STORE" "$pane" "$mode" "$engine" "$gateway" "$tier" "$role" \
-      "$selected_model" "$model_override" "$minutes" "$prompt" "$resume_prompt" <<'PYMETA'
+      "$selected_model" "$model_override" "$minutes" "$prompt" "$resume_prompt" "$auto_loop" "$asset" "$role_file" "$dir/.mission.txt" <<'PYMETA'
 import json, os, sys
 from pathlib import Path
 directory = Path(sys.argv[1])
 fields = ("store", "pane", "mode", "engine", "gateway", "tier", "role",
-          "model", "model_override", "minutes", "prompt", "resume_prompt")
+          "model", "model_override", "minutes", "prompt", "resume_prompt",
+          "auto_loop", "asset_id", "role_file", "mission_file")
 data = dict(zip(fields, sys.argv[2:]))
 data["session_name"] = directory.name
 fd = os.open(directory / ".pane.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -216,8 +224,8 @@ PYMETA
   tmux new-window -d -t "$SESSION" -n "$pane" "python3 $q_runtime $q_dir" \
     || die 1 "无法启动工作者窗口：$pane"
   exec {spawn_fd}>&-
-  printf '已派工 %s 资产=%s 层级=%s 角色=%s 模式=%s 引擎=%s 模型=%s 网关=%s 项目状态=%s\n' \
-    "$pane" "$asset" "$tier_name" "$role_name" "$mode" "$engine" "${model_override:-${selected_model:-配置默认}}" "$gateway" "$state"
+  printf '已派工 %s 资产=%s 层级=%s 角色=%s 模式=%s 自动循环=%s 引擎=%s 模型=%s 网关=%s 项目状态=%s\n' \
+    "$pane" "$asset" "$tier_name" "$role_name" "$mode" "$auto_loop" "$engine" "${model_override:-${selected_model:-配置默认}}" "$gateway" "$state"
 }
 
 cmd_board() {
@@ -241,13 +249,26 @@ cmd_peek() {
   tmux capture-pane -pt "$SESSION:$pane" | tail -n "$lines"
 }
 cmd_msg() {
-  local pane=${1:-} message=${2:-} dir
+  local pane=${1:-} message=${2:-} dir sender
   [[ -n "$pane" && -n "$message" ]] || die 1 '用法：worker.sh msg <窗口名> "消息"'
   exists "$pane" || die 1 "窗口不存在：$pane"
   dir=$(pane_dir "$pane")
   [[ -z "$dir" || ! -f "$dir/.last-exit.json" ]] || die 1 "工作者已退出：$pane；请先查看输出和测试历史"
   tmux send-keys -t "$SESSION:$pane" -l -- "$message"
   tmux send-keys -t "$SESSION:$pane" Enter
+  sender=$(cat .pane-name 2>/dev/null || printf commander)
+  python3 - "$STORE/ai-channel.jsonl" "$sender" "$pane" "$message" <<'PYMSG'
+import fcntl, json, os, sys
+from datetime import datetime, timezone
+path, sender, target, message = sys.argv[1:]
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+with os.fdopen(fd, "a", encoding="utf-8") as stream:
+    fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+    stream.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(),
+                             "from": sender, "to": target, "message": message}, ensure_ascii=False) + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+PYMSG
 }
 cmd_hint() {
   local asset=${1:-} message=${2:-} creator

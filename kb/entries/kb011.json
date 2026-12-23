@@ -1,0 +1,13 @@
+{
+  "id": "kb011",
+  "title": "模糊测试与崩溃研判",
+  "description": "把崩溃、根因、可控性和权限影响分开。",
+  "detail": "每个样本记录输入哈希、栈签名、信号、复现环境和次数；按根因去重。同一崩溃未必可利用，需分析可控输入、边界条件、保护机制与实际影响。失败或无法复现也保留。",
+  "commands": [],
+  "tags": [
+    "fuzz",
+    "crash"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

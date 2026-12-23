@@ -1,0 +1,13 @@
+{
+  "id": "kb014",
+  "title": "独立复核与反证",
+  "description": "让另一名工作者检查原始证据并寻找反例。",
+  "detail": "验证者检查预期权限、目标版本、环境、身份和最后一跳，保留新的尝试与证据。复述研究员结论不能替代独立复现。工具故障、目标不可达和环境不一致应记无法判断。",
+  "commands": [],
+  "tags": [
+    "verify",
+    "evidence"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

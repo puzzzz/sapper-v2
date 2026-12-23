@@ -41,12 +41,14 @@ CLI_STATE="$ROOT/$ENGAGEMENT_ID/cli-state"
 export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$CLI_STATE/claude}"
 export CODEX_HOME="${CODEX_HOME:-$CLI_STATE/codex}"
 mkdir -p "$CLAUDE_CONFIG_DIR/skills" "$CODEX_HOME/skills"
-for skill_name in pwn-chain rea; do
+for skill_name in pwn-chain rea sapper-setup; do
+  skill_path="/opt/sapper/skills/$skill_name"
+  if [[ "$skill_name" == sapper-setup ]]; then skill_path=/opt/sapper/skill; fi
   if [[ ! -e "$CLAUDE_CONFIG_DIR/skills/$skill_name" && ! -L "$CLAUDE_CONFIG_DIR/skills/$skill_name" ]]; then
-    ln -s "/opt/sapper/skills/$skill_name" "$CLAUDE_CONFIG_DIR/skills/$skill_name"
+    ln -s "$skill_path" "$CLAUDE_CONFIG_DIR/skills/$skill_name"
   fi
   if [[ ! -e "$CODEX_HOME/skills/$skill_name" && ! -L "$CODEX_HOME/skills/$skill_name" ]]; then
-    ln -s "/opt/sapper/skills/$skill_name" "$CODEX_HOME/skills/$skill_name"
+    ln -s "$skill_path" "$CODEX_HOME/skills/$skill_name"
   fi
 done
 export SAPPER_ROOT="$ROOT" SAPPER_PENTEST_STORE="$STORE"
@@ -73,6 +75,8 @@ cp /opt/sapper/AGENTS.md "$CMD_HOME/AGENTS.md"
 cp /opt/sapper/AGENTS.md "$CMD_HOME/CLAUDE.md"
 printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' \
   > "$CMD_HOME/.claude/settings.json"
+python3 "$LIB_DIR/project_hooks.py" enable "$CMD_HOME" >/dev/null \
+  || { log '无法安装指挥官项目级上下文钩子'; exit 1; }
 python3 - "$CMD_HOME" <<'PYTRUST'
 import json, os, sys
 path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")

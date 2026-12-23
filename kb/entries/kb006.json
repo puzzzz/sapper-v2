@@ -1,0 +1,13 @@
+{
+  "id": "kb006",
+  "title": "注入类缺陷验证",
+  "description": "通过成对输入、可达路径和可观测结果收敛注入假设。",
+  "detail": "SQL、模板、命令和 XML 解析等注入线索先做低影响差分，再用代码或二进制定位汇聚点。错误信息或单次延迟只能形成候选；实际新增读取、写入或命令执行能力才支持较高证据等级。",
+  "commands": [],
+  "tags": [
+    "injection",
+    "blackbox"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

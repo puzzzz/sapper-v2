@@ -1,0 +1,14 @@
+{
+  "id": "kb017",
+  "title": "数据库与企业服务边界",
+  "description": "按已授权的数据库、SMB 和 LDAP 身份做权限验证。",
+  "detail": "区分服务可达、认证成功与真正的跨权限效果。连接器枚举或弱配置告警不足以证明漏洞；对高价值数据或管理操作使用最小合成对照，并核对账号原有权限。",
+  "commands": [],
+  "tags": [
+    "database",
+    "smb",
+    "ldap"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}

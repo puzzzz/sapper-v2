@@ -1,0 +1,13 @@
+{
+  "id": "kb003",
+  "title": "黑盒对照实验",
+  "description": "同一功能以拥有者、非拥有者和未登录者做可复核对照。",
+  "detail": "用合成对象和最小请求建立基线；每个身份、版本、入口和测试变体分别记用例。比较状态、内容、可观测副作用和后续权限；工具错误、缓存差异或不稳定响应不能直接当成漏洞。",
+  "commands": [],
+  "tags": [
+    "blackbox",
+    "logic"
+  ],
+  "source": "sapper pentest 中文研究条目",
+  "review_status": "pentest_curated"
+}
