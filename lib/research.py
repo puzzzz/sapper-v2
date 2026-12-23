@@ -1,8 +1,7 @@
-"""Durable research records for sapper's pentest mode.
+"""Sapper 渗透研究的持久记录。
 
-This module uses the existing Store lock and one-JSON-file-per-record layout.
-It does not execute target actions or treat a project config as proof of
-authorization. The existing shell-capable worker runtime remains available.
+沿用 Store 文件锁和逐条 JSON 文件布局。此模块负责记录，不直接执行目标动作。
+工作者仍可使用现有通用 shell。
 """
 from __future__ import annotations
 
@@ -36,6 +35,29 @@ CASE_FIELDS = (
     "trigger_location", "trigger_credentials",
 )
 ID_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
+DISPLAY_LABELS = {
+    "preauth": "登录前", "postauth": "登录后", "local_only": "仅本地",
+    "target": "目标环境", "local": "本地环境", "unknown": "未知",
+    "running": "运行中", "policy_paused": "授权时段外", "untested": "未测试",
+    "completed": "已完成", "tool_error": "工具错误",
+    "blocked_by_policy": "项目配置阻止", "interrupted": "已中断",
+    "negative": "阴性", "inconclusive": "待评定",
+    "suspected_vulnerability": "疑似漏洞", "confirmed": "已确认",
+    "rejected": "已驳回", "needs_evidence": "需要更多证据",
+    "hypothesis": "假设", "untriaged": "未研判",
+    "needs_reproduction": "需要复现", "non_security": "非安全问题",
+    "security_relevant": "安全相关", "potentially_exploitable": "可能可利用",
+    "public_document": "公开文档", "authorized_document": "授权资料",
+    "blackbox_observation": "黑盒观察", "inference": "推断",
+    "low": "低", "medium": "中", "high": "高", "critical": "严重",
+    "unrated": "未评级", "unauthorized_read": "越权读取",
+    "unauthorized_write": "越权写入", "privilege_escalation": "权限提升",
+    "arbitrary_command_execution": "任意命令执行", "complete_control": "完全控制",
+}
+
+
+def display_label(value: str | None) -> str:
+    return DISPLAY_LABELS.get(value, value or "未记录")
 
 
 def utc_now() -> str:
@@ -46,9 +68,9 @@ def _read(path: Path) -> dict:
     try:
         obj = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeError) as exc:
-        raise ResearchError(f"cannot read {path}: {exc}") from exc
+        raise ResearchError(f"无法读取 {path}：{exc}") from exc
     if not isinstance(obj, dict):
-        raise ResearchError(f"expected JSON object at {path}")
+        raise ResearchError(f"{path} 应为 JSON 对象")
     return obj
 
 
@@ -75,13 +97,13 @@ def _write(path: Path, obj: dict) -> None:
 def _required_text(obj: dict, key: str) -> str:
     value = obj.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise ResearchError(f"{key} must be a non-empty string")
+        raise ResearchError(f"{key} 必须是非空字符串")
     return value.strip()
 
 
 def _id(value: str, kind: str) -> str:
     if not isinstance(value, str) or not ID_RE.fullmatch(value):
-        raise ResearchError(f"invalid {kind} id")
+        raise ResearchError(f"{kind} ID 无效")
     return value
 
 
@@ -89,105 +111,105 @@ def _iso(text: str) -> datetime:
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError as exc:
-        raise ResearchError(f"invalid ISO timestamp {text!r}") from exc
+        raise ResearchError(f"ISO 时间戳无效：{text!r}") from exc
     if parsed.tzinfo is None:
-        raise ResearchError(f"timestamp needs timezone: {text!r}")
+        raise ResearchError(f"时间戳需要时区：{text!r}")
     return parsed
 
 
 def validate_policy(policy: dict) -> dict:
     if not isinstance(policy, dict) or policy.get("mode") != "pentest":
-        raise ResearchError("policy mode must be 'pentest'")
+        raise ResearchError("项目配置的 mode 必须是 'pentest'")
     _id(_required_text(policy, "id"), "engagement")
     if "authorization_ref" in policy:
         _required_text(policy, "authorization_ref")
     targets = policy.get("targets")
     if not isinstance(targets, list) or not targets:
-        raise ResearchError("policy needs at least one target")
+        raise ResearchError("项目配置至少需要一个目标")
     seen = set()
     for target in targets:
         if not isinstance(target, dict):
-            raise ResearchError("target must be an object")
+            raise ResearchError("目标必须是对象")
         target_id = _id(_required_text(target, "id"), "target")
         if target_id in seen:
-            raise ResearchError(f"duplicate target id {target_id}")
+            raise ResearchError(f"目标 ID 重复：{target_id}")
         seen.add(target_id)
         kind = target.get("type", "web")
         if kind == "web":
             if target.get("scheme") not in ("http", "https"):
-                raise ResearchError(f"web target {target_id} needs http/https scheme")
+                raise ResearchError(f"Web 目标 {target_id} 需要 http/https 协议")
             host = _required_text(target, "host")
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) or ".." in host:
-                raise ResearchError(f"web target {target_id} needs an exact host")
+                raise ResearchError(f"Web 目标 {target_id} 需要精确主机名")
             ports = target.get("ports")
             if not isinstance(ports, list) or not ports or any(
                 not isinstance(p, int) or isinstance(p, bool) or p < 1 or p > 65535 for p in ports
             ):
-                raise ResearchError(f"web target {target_id} needs valid ports")
+                raise ResearchError(f"Web 目标 {target_id} 的端口无效")
             paths = target.get("excluded_paths", [])
             if not isinstance(paths, list) or any(
                 not isinstance(p, str) or not p.startswith("/") for p in paths
             ):
-                raise ResearchError(f"web target {target_id} has invalid excluded_paths")
+                raise ResearchError(f"Web 目标 {target_id} 的 excluded_paths 无效")
             allowed_ips = target.get("allowed_ips", [])
             if not isinstance(allowed_ips, list) or any(not isinstance(p, str) for p in allowed_ips):
-                raise ResearchError(f"web target {target_id} has invalid allowed_ips")
+                raise ResearchError(f"Web 目标 {target_id} 的 allowed_ips 无效")
             for network in allowed_ips:
                 try:
                     ipaddress.ip_network(network, strict=False)
                 except ValueError as exc:
-                    raise ResearchError(f"web target {target_id} has invalid allowed_ips: {exc}") from exc
+                    raise ResearchError(f"Web 目标 {target_id} 的 allowed_ips 无效：{exc}") from exc
         elif kind == "binary":
             digest = _required_text(target, "sha256").lower()
             if not re.fullmatch(r"[0-9a-f]{64}", digest):
-                raise ResearchError(f"binary target {target_id} needs sha256")
+                raise ResearchError(f"二进制目标 {target_id} 需要 sha256")
         else:
-            raise ResearchError(f"unknown target type {kind!r}")
+            raise ResearchError(f"未知目标类型：{kind!r}")
     window = policy.get("window")
     if window is not None:
         if not isinstance(window, dict):
-            raise ResearchError("window must be an object")
+            raise ResearchError("window 必须是对象")
         start = _iso(_required_text(window, "start"))
         end = _iso(_required_text(window, "end"))
         if end <= start:
-            raise ResearchError("window end must follow start")
+            raise ResearchError("授权时段的结束时间必须晚于开始时间")
     actions = policy.get("allowed_actions", [])
     if not isinstance(actions, list) or any(a not in ALLOWED_ACTIONS for a in actions):
-        raise ResearchError("allowed_actions contains an unknown action")
+        raise ResearchError("allowed_actions 包含未知动作")
     excluded = policy.get("excluded_hosts", [])
     if not isinstance(excluded, list) or any(
             not isinstance(h, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", h)
             for h in excluded):
-        raise ResearchError("excluded_hosts must be an array of hostnames")
+        raise ResearchError("excluded_hosts 必须是主机名数组")
     grants = policy.get("action_grants", [])
     if not isinstance(grants, list):
-        raise ResearchError("action_grants must be an array")
+        raise ResearchError("action_grants 必须是数组")
     grant_ids = set()
     for grant in grants:
         if not isinstance(grant, dict):
-            raise ResearchError("action grant must be an object")
-        grant_id = _id(_required_text(grant, "id"), "action grant")
+            raise ResearchError("动作授权必须是对象")
+        grant_id = _id(_required_text(grant, "id"), "动作授权")
         if grant_id in grant_ids:
-            raise ResearchError("duplicate action grant id")
+            raise ResearchError("动作授权 ID 重复")
         grant_ids.add(grant_id)
         if grant.get("action_class") not in ("test_account_write", "live_exploit"):
-            raise ResearchError("action grant has invalid action_class")
+            raise ResearchError("动作授权的 action_class 无效")
         if actions and grant["action_class"] not in actions:
-            raise ResearchError("action grant class must be in allowed_actions")
+            raise ResearchError("动作授权类别必须包含在 allowed_actions 中")
         if grant.get("asset_id") not in seen:
-            raise ResearchError("action grant asset is outside targets")
+            raise ResearchError("动作授权的资产不在目标范围内")
         if not isinstance(grant.get("max_requests"), int) or isinstance(grant["max_requests"], bool) or grant["max_requests"] < 1:
-            raise ResearchError("action grant needs positive max_requests")
+            raise ResearchError("动作授权需要正整数 max_requests")
         _iso(_required_text(grant, "expires_at"))
     limits = policy.get("limits", {})
     if not isinstance(limits, dict):
-        raise ResearchError("limits must be an object")
+        raise ResearchError("limits 必须是对象")
     rps = limits.get("requests_per_second", 1)
     parallel = limits.get("concurrent_requests", 1)
     if not isinstance(rps, (int, float)) or isinstance(rps, bool) or rps <= 0 or rps > 100:
-        raise ResearchError("requests_per_second must be between 0 and 100")
+        raise ResearchError("requests_per_second 必须在 0 至 100 之间")
     if not isinstance(parallel, int) or isinstance(parallel, bool) or parallel < 1 or parallel > 32:
-        raise ResearchError("concurrent_requests must be between 1 and 32")
+        raise ResearchError("concurrent_requests 必须在 1 至 32 之间")
     return policy
 
 
@@ -201,40 +223,40 @@ def policy_state(policy: dict, when: datetime | None = None) -> str:
 
 def case_fingerprint(spec: dict) -> str:
     if not isinstance(spec, dict):
-        raise ResearchError("case must be an object")
+        raise ResearchError("用例必须是对象")
     canonical = {}
     for key in CASE_FIELDS:
         value = spec.get(key)
         if key in ("preconditions", "trigger_credentials"):
             if not isinstance(value, list) or any(not isinstance(v, str) or not v.strip() for v in value):
-                raise ResearchError(f"{key} must be an array of non-empty strings")
+                raise ResearchError(f"{key} 必须是非空字符串数组")
             canonical[key] = sorted(set(v.strip() for v in value))
         else:
             canonical[key] = _required_text(spec, key)
     if canonical["entry_class"] not in ENTRY_CLASSES:
-        raise ResearchError("entry_class must be preauth, postauth or local_only")
+        raise ResearchError("entry_class 必须是 preauth、postauth 或 local_only")
     if canonical["entry_class"] == "preauth" and canonical["principal"] != "unauthenticated":
-        raise ResearchError("preauth case must use unauthenticated principal")
+        raise ResearchError("登录前用例的 principal 必须是 unauthenticated")
     if canonical["entry_class"] == "preauth" and canonical["trigger_credentials"]:
-        raise ResearchError("preauth case cannot require any trigger credentials, including SSH")
+        raise ResearchError("登录前用例不能依赖任何触发凭据，包括 SSH")
     if canonical["entry_class"] == "postauth" and not canonical["trigger_credentials"]:
-        raise ResearchError("postauth case needs trigger credential references")
+        raise ResearchError("登录后用例需要触发凭据引用")
     if canonical["entry_class"] == "local_only" and canonical["trigger_location"] != "local":
-        raise ResearchError("local_only case must have local trigger_location")
+        raise ResearchError("local_only 用例的 trigger_location 必须是 local")
     if canonical["entry_class"] != "local_only" and canonical["trigger_location"] != "remote":
-        raise ResearchError("remote case must have remote trigger_location")
+        raise ResearchError("远程用例的 trigger_location 必须是 remote")
     raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def score_triage(triage: dict) -> int:
     if not isinstance(triage, dict):
-        raise ResearchError("triage must be an object")
+        raise ResearchError("triage 必须是对象")
     _required_text(triage, "reason")
     for key in ("asset_value", "boundary_impact", "reachability", "confidence", "test_cost"):
         value = triage.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 5:
-            raise ResearchError(f"triage {key} must be an integer 1..5")
+            raise ResearchError(f"triage 的 {key} 必须是 1 至 5 的整数")
     return (2 * triage["asset_value"] + 2 * triage["boundary_impact"] +
             triage["reachability"] + triage["confidence"] - triage["test_cost"])
 
@@ -263,16 +285,16 @@ class ResearchStore:
     def init_policy(self, path: Path) -> dict:
         path = path.resolve()
         if self.root.resolve() in path.parents:
-            raise ResearchError("policy must live outside the agent-writable graph")
+            raise ResearchError("项目配置文件必须放在工作者可写账本之外")
         try:
             raw = path.read_bytes()
             policy = validate_policy(json.loads(raw))
         except (OSError, ValueError, UnicodeError) as exc:
-            raise ResearchError(f"cannot read policy: {exc}") from exc
+            raise ResearchError(f"无法读取项目配置：{exc}") from exc
         digest = hashlib.sha256(raw).hexdigest()
         with self.store.locked():
             if self.policy_ref.exists():
-                raise ResearchError("engagement already initialized")
+                raise ResearchError("项目已初始化")
             ref = {"id": policy["id"], "path": str(path), "sha256": digest,
                    "created_at": utc_now()}
             _write(self.policy_ref, ref)
@@ -285,33 +307,30 @@ class ResearchStore:
         try:
             raw = path.read_bytes()
         except OSError as exc:
-            raise ResearchError(f"policy unavailable: {exc}") from exc
+            raise ResearchError(f"项目配置不可用：{exc}") from exc
         digest = hashlib.sha256(raw).hexdigest()
         if digest != ref.get("sha256"):
-            raise ResearchError("project config changed; run research policy-refresh")
+            raise ResearchError("项目配置已变化；请运行 research policy-refresh")
         try:
             policy = json.loads(raw)
         except ValueError as exc:
-            raise ResearchError(f"invalid policy JSON: {exc}") from exc
+            raise ResearchError(f"项目配置 JSON 无效：{exc}") from exc
         return validate_policy(policy), ref
 
     def refresh_policy(self) -> dict:
-        """Accept an updated project configuration at the original path.
-
-        Records a config version transition at the original path.
-        """
+        """接受原路径上的项目配置更新，并记录版本变化。"""
         with self.store.locked():
             ref = _read(self.policy_ref)
             path = Path(_required_text(ref, "path"))
             if self.root.resolve() in path.resolve().parents:
-                raise ResearchError("policy path moved into the agent-writable graph")
+                raise ResearchError("项目配置路径移入了工作者可写账本")
             try:
                 raw = path.read_bytes()
                 policy = validate_policy(json.loads(raw))
             except (OSError, ValueError, UnicodeError) as exc:
-                raise ResearchError(f"cannot read refreshed policy: {exc}") from exc
+                raise ResearchError(f"无法读取更新后的项目配置：{exc}") from exc
             if policy["id"] != ref["id"]:
-                raise ResearchError("refreshed policy must keep the engagement id")
+                raise ResearchError("更新项目配置时必须保留原项目 ID")
             digest = hashlib.sha256(raw).hexdigest()
             if digest == ref["sha256"]:
                 return ref
@@ -368,18 +387,18 @@ class ResearchStore:
 
     def set_profile(self, value: dict) -> dict:
         if not isinstance(value, dict) or not isinstance(value.get("claims"), list):
-            raise ResearchError("profile needs a claims array")
+            raise ResearchError("产品画像需要 claims 数组")
         for claim in value["claims"]:
             if not isinstance(claim, dict):
-                raise ResearchError("each profile claim must be an object")
+                raise ResearchError("每条产品画像结论必须是对象")
             _required_text(claim, "statement")
             _required_text(claim, "source")
             _iso(_required_text(claim, "observed_at"))
             if claim.get("confidence") not in ("low", "medium", "high"):
-                raise ResearchError("profile claim needs low/medium/high confidence")
+                raise ResearchError("产品画像结论的 confidence 必须是 low、medium 或 high")
             if claim.get("source_type") not in ("public_document", "authorized_document",
                                                 "blackbox_observation", "inference"):
-                raise ResearchError("profile claim needs a valid source_type")
+                raise ResearchError("产品画像结论需要有效的 source_type")
         with self.store.locked():
             _write(self.profile, value)
             self._event("profile_updated", {"claims": len(value["claims"])})
@@ -387,51 +406,51 @@ class ResearchStore:
 
     def set_threat(self, value: dict) -> dict:
         if not isinstance(value, dict) or not isinstance(value.get("boundaries"), list):
-            raise ResearchError("threat model needs a boundaries array")
+            raise ResearchError("威胁模型需要 boundaries 数组")
         if not isinstance(value.get("principals"), list) or not value["principals"]:
-            raise ResearchError("threat model needs a non-empty principals array")
+            raise ResearchError("威胁模型需要非空 principals 数组")
         if not isinstance(value.get("data_flows"), list) or not value["data_flows"]:
-            raise ResearchError("threat model needs a non-empty data_flows array")
+            raise ResearchError("威胁模型需要非空 data_flows 数组")
         seen = set()
         policy, _ = self.load_policy()
         target_ids = {target["id"] for target in policy["targets"]}
         principal_ids = set()
         for principal in value["principals"]:
             if not isinstance(principal, dict):
-                raise ResearchError("each principal must be an object")
+                raise ResearchError("每个主体必须是对象")
             principal_id = _id(_required_text(principal, "id"), "principal")
             _required_text(principal, "capability")
             _required_text(principal, "scope")
             if principal_id in principal_ids:
-                raise ResearchError("duplicate principal id")
+                raise ResearchError("主体 ID 重复")
             principal_ids.add(principal_id)
         for boundary in value["boundaries"]:
             if not isinstance(boundary, dict):
-                raise ResearchError("each boundary must be an object")
+                raise ResearchError("每条权限边界必须是对象")
             bid = _id(_required_text(boundary, "id"), "boundary")
             _required_text(boundary, "from")
             _required_text(boundary, "to")
             _required_text(boundary, "invariant")
             _required_text(boundary, "operation")
             if _required_text(boundary, "asset_id") not in target_ids:
-                raise ResearchError("threat boundary asset is outside targets")
+                raise ResearchError("威胁边界的资产不在目标范围内")
             if bid in seen:
-                raise ResearchError(f"duplicate boundary {bid}")
+                raise ResearchError(f"权限边界重复：{bid}")
             seen.add(bid)
         flow_ids = set()
         for flow in value["data_flows"]:
             if not isinstance(flow, dict):
-                raise ResearchError("each data flow must be an object")
-            flow_id = _id(_required_text(flow, "id"), "data flow")
+                raise ResearchError("每条数据流必须是对象")
+            flow_id = _id(_required_text(flow, "id"), "数据流")
             if flow_id in flow_ids:
-                raise ResearchError("duplicate data flow id")
+                raise ResearchError("数据流 ID 重复")
             flow_ids.add(flow_id)
             if _required_text(flow, "asset_id") not in target_ids:
-                raise ResearchError("data flow asset is outside targets")
+                raise ResearchError("数据流资产不在目标范围内")
             for key in ("from", "to", "data"):
                 _required_text(flow, key)
             if flow.get("boundary_id") not in seen:
-                raise ResearchError("data flow needs an existing boundary_id")
+                raise ResearchError("数据流需要引用已存在的 boundary_id")
         with self.store.locked():
             _write(self.threat, value)
             self._event("threat_model_updated", {"boundaries": len(seen),
@@ -441,7 +460,7 @@ class ResearchStore:
 
     def _case_path(self, fingerprint: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
-            raise ResearchError("invalid case fingerprint")
+            raise ResearchError("用例指纹无效")
         return self.cases / (fingerprint + ".json")
 
     def get_case(self, fingerprint: str) -> dict:
@@ -458,7 +477,7 @@ class ResearchStore:
         triage = spec.get("triage")
         score = score_triage(triage) if triage is not None else 0
         if spec["asset_id"] not in {t["id"] for t in policy["targets"]}:
-            raise ResearchError("asset_id is outside engagement targets")
+            raise ResearchError("asset_id 不在项目目标范围内")
         path = self._case_path(fingerprint)
         with self.store.locked():
             if path.exists():
@@ -487,37 +506,37 @@ class ResearchStore:
                    lease_seconds: int = 900, offline: bool = False) -> dict:
         _required_text({"worker": worker}, "worker")
         if not isinstance(offline, bool):
-            raise ResearchError("offline must be a boolean")
+            raise ResearchError("offline 必须是布尔值")
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or lease_seconds < 1:
-            raise ResearchError("lease_seconds must be positive")
+            raise ResearchError("lease_seconds 必须为正数")
         policy, ref = self.load_policy()
         case = self.get_case(fingerprint)
         target = next((t for t in policy["targets"] if t["id"] == case["spec"]["asset_id"]), None)
         if target is None:
-            raise ResearchError("case target was removed from the current policy")
+            raise ResearchError("用例目标已从当前项目配置中移除")
         offline_binary = (case["spec"]["entry_class"] == "local_only" and target and
                           target.get("type") == "binary")
         if policy_state(policy) != "running" and not offline_binary and not offline:
             with self.store.locked():
                 self._event("blocked_by_policy", {"fingerprint": fingerprint, "worker": worker})
-            raise ResearchError("engagement is outside its authorized window")
+            raise ResearchError("当前项目不在授权测试时段内")
         with self.store.locked():
             case = self.get_case(fingerprint)
             if any(_read(path).get("source_case_id") == fingerprint
                    for path in self.findings.glob("*.json")):
-                raise ResearchError("confirmed case already has a finding; a changed version needs a new case")
+                raise ResearchError("已确认用例已有漏洞记录；目标版本变化需要新用例")
             lease = case.get("lease")
             if lease and lease.get("expires_at", 0) > time.time():
                 self._event("dedup_skipped", {"fingerprint": fingerprint, "worker": worker,
-                                              "reason": "already claimed"})
-                raise ResearchError("case already claimed")
+                                              "reason": "用例已被领取"})
+                raise ResearchError("用例已被领取")
             if lease:
                 old_id = lease["attempt_id"]
                 old_path = self.attempts / (old_id + ".json")
                 old = _read(old_path)
                 if old.get("execution_status") == "running":
                     old.update({"execution_status": "interrupted", "finished_at": utc_now(),
-                                "error": "lease expired; reconcile target side effects before retry"})
+                                "error": "租约已过期；重试前请核对目标侧可能产生的副作用"})
                     _write(old_path, old)
                     case["last_result"] = "interrupted"
                     self._event("attempt_interrupted", {"attempt_id": old_id,
@@ -530,18 +549,18 @@ class ResearchStore:
                 _write(self._case_path(fingerprint), case)
             if case.get("last_result") == "negative":
                 self._event("dedup_skipped", {"fingerprint": fingerprint, "worker": worker,
-                                              "reason": "completed result"})
-                raise ResearchError("completed case already has a result; changed conditions need a new case")
+                                              "reason": "用例已有最终结果"})
+                raise ResearchError("已完成用例已有结果；测试条件变化需要新用例")
             if case.get("last_result") == "suspected_vulnerability":
                 previous = _read(self.attempts / (case["last_attempt"] + ".json"))
                 if retry_reason != "independent_validation" or previous["worker"] == worker:
                     self._event("dedup_skipped", {"fingerprint": fingerprint, "worker": worker,
-                                                  "reason": "independent validation required"})
-                    raise ResearchError("suspected case may only be repeated by another worker for independent_validation")
+                                                  "reason": "需要独立验证"})
+                    raise ResearchError("疑似漏洞用例只能由另一名工作者以 independent_validation 理由重复")
             if case.get("last_attempt") and not retry_reason:
                 self._event("dedup_skipped", {"fingerprint": fingerprint, "worker": worker,
-                                              "reason": "retry needs a reason"})
-                raise ResearchError("repeat test needs --reason")
+                                              "reason": "重试需要填写理由"})
+                raise ResearchError("重复测试需要 --reason")
             attempt_id = "a" + secrets.token_hex(12)
             attempt = {"id": attempt_id, "case_id": fingerprint, "worker": worker,
                        "started_at": utc_now(), "finished_at": None,
@@ -559,31 +578,31 @@ class ResearchStore:
     def finish_attempt(self, attempt_id: str, worker: str, result: dict) -> dict:
         _id(attempt_id, "attempt")
         if not isinstance(result, dict):
-            raise ResearchError("result must be an object")
+            raise ResearchError("结果必须是对象")
         execution = result.get("execution_status")
         security = result.get("security_result")
         if execution not in EXECUTION_STATUSES:
-            raise ResearchError("invalid execution_status")
+            raise ResearchError("execution_status 无效")
         if execution == "completed" and security not in SECURITY_RESULTS:
-            raise ResearchError("completed attempt needs security_result")
+            raise ResearchError("已完成的尝试需要 security_result")
         if execution != "completed" and security is not None:
-            raise ResearchError("unfinished attempt cannot claim a security result")
+            raise ResearchError("未完成的尝试不能声明安全结论")
         refs = result.get("evidence_refs", [])
         if not isinstance(refs, list) or any(not isinstance(v, str) for v in refs):
-            raise ResearchError("evidence_refs must be an array of strings")
+            raise ResearchError("evidence_refs 必须是字符串数组")
         if security == "suspected_vulnerability" and not refs:
-            raise ResearchError("suspected vulnerability needs evidence_refs")
+            raise ResearchError("疑似漏洞需要 evidence_refs")
         self.check_refs(refs)
         with self.store.locked():
             path = self.attempts / (attempt_id + ".json")
             attempt = _read(path)
             if attempt["worker"] != worker:
-                raise ResearchError("attempt belongs to another worker")
+                raise ResearchError("该尝试属于另一名工作者")
             if attempt["execution_status"] != "running":
-                raise ResearchError("attempt already finished")
+                raise ResearchError("尝试已经结束")
             case = self.get_case(attempt["case_id"])
             if (case.get("lease") or {}).get("attempt_id") != attempt_id:
-                raise ResearchError("attempt lease is not current")
+                raise ResearchError("尝试租约已不是当前租约")
             attempt.update({"finished_at": utc_now(), "execution_status": execution,
                             "security_result": security, "observed": result.get("observed"),
                             "evidence_refs": refs, "error": result.get("error")})
@@ -596,33 +615,33 @@ class ResearchStore:
             return attempt
 
     def assess_attempt(self, attempt_id: str, worker: str, assessment: dict) -> dict:
-        """Classify an inconclusive completed attempt after inspecting its evidence."""
+        """检查证据后，评定已完成但尚无明确结论的尝试。"""
         _id(attempt_id, "attempt")
         _required_text({"worker": worker}, "worker")
         if not isinstance(assessment, dict):
-            raise ResearchError("assessment must be an object")
+            raise ResearchError("评定输入必须是对象")
         security = assessment.get("security_result")
         if security not in ("negative", "suspected_vulnerability"):
-            raise ResearchError("assessment needs negative or suspected_vulnerability")
+            raise ResearchError("评定结果必须是 negative 或 suspected_vulnerability")
         observed = _required_text(assessment, "observed")
         reason = _required_text(assessment, "reason")
         refs = assessment.get("evidence_refs", [])
         if not isinstance(refs, list) or any(not isinstance(v, str) for v in refs):
-            raise ResearchError("evidence_refs must be an array of strings")
+            raise ResearchError("evidence_refs 必须是字符串数组")
         self.check_refs(refs)
         with self.store.locked():
             path = self.attempts / (attempt_id + ".json")
             attempt = _read(path)
             if attempt["worker"] != worker or attempt["execution_status"] != "completed":
-                raise ResearchError("assessment needs the worker's completed attempt")
+                raise ResearchError("评定需要当前工作者已完成的尝试")
             if attempt["security_result"] != "inconclusive":
-                raise ResearchError("attempt already has a conclusive security result")
+                raise ResearchError("该尝试已经有确定的安全结论")
             case = self.get_case(attempt["case_id"])
             if case.get("last_attempt") != attempt_id or case.get("lease"):
-                raise ResearchError("assessment needs the latest unclaimed case attempt")
+                raise ResearchError("评定必须针对用例中最新且尚未被领取的尝试")
             combined_refs = list(dict.fromkeys(attempt["evidence_refs"] + refs))
             if security == "suspected_vulnerability" and not combined_refs:
-                raise ResearchError("suspected vulnerability needs evidence_refs")
+                raise ResearchError("疑似漏洞需要 evidence_refs")
             attempt.update({"security_result": security, "observed": observed,
                             "evidence_refs": combined_refs, "assessment_reason": reason,
                             "assessed_at": utc_now()})
@@ -637,17 +656,17 @@ class ResearchStore:
     def renew_attempt(self, attempt_id: str, worker: str, lease_seconds: int = 900) -> dict:
         _id(attempt_id, "attempt")
         if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool) or lease_seconds < 1:
-            raise ResearchError("lease_seconds must be positive")
+            raise ResearchError("lease_seconds 必须为正数")
         with self.store.locked():
             attempt = _read(self.attempts / (attempt_id + ".json"))
             if attempt.get("worker") != worker or attempt.get("execution_status") != "running":
-                raise ResearchError("attempt is not running for this worker")
+                raise ResearchError("该尝试未由当前工作者运行")
             case = self.get_case(attempt["case_id"])
             lease = case.get("lease")
             if not lease or lease.get("attempt_id") != attempt_id:
-                raise ResearchError("attempt lease is not current")
+                raise ResearchError("尝试租约已不是当前租约")
             if lease["expires_at"] <= time.time():
-                raise ResearchError("lease expired; reconcile before continuing")
+                raise ResearchError("租约已过期；继续前请先运行 reconcile")
             lease["expires_at"] = time.time() + lease_seconds
             _write(self._case_path(case["id"]), case)
             self._event("attempt_renewed", {"attempt_id": attempt_id, "worker": worker})
@@ -670,7 +689,7 @@ class ResearchStore:
                 attempt = _read(attempt_path)
                 if attempt.get("execution_status") == "running":
                     attempt.update({"execution_status": "interrupted", "finished_at": utc_now(),
-                                    "error": "lease expired; reconcile target side effects before retry"})
+                                    "error": "租约已过期；重试前请核对目标侧可能产生的副作用"})
                     _write(attempt_path, attempt)
                     case["last_result"] = "interrupted"
                     self._event("attempt_interrupted", {"attempt_id": attempt_id,
@@ -687,11 +706,11 @@ class ResearchStore:
                 if attempt.get("execution_status") != "running" or attempt["id"] in active_ids:
                     continue
                 attempt.update({"execution_status": "interrupted", "finished_at": utc_now(),
-                                "error": "orphaned running attempt; check target side effects before retry"})
+                                "error": "运行中的尝试失去租约；重试前请核对目标侧可能产生的副作用"})
                 _write(path, attempt)
                 self._event("attempt_interrupted", {"attempt_id": attempt["id"],
                                                     "case_id": attempt["case_id"],
-                                                    "reason": "orphaned"})
+                                                    "reason": "运行中的尝试失去租约"})
                 interrupted.append(attempt["id"])
                 case_path = self._case_path(attempt["case_id"])
                 if case_path.exists():
@@ -712,14 +731,14 @@ class ResearchStore:
         try:
             data = source.read_bytes()
         except OSError as exc:
-            raise ResearchError(f"cannot read artifact: {exc}") from exc
+            raise ResearchError(f"无法读取证据文件：{exc}") from exc
         return self.save_artifact_bytes(data, redacted)
 
     def save_artifact_bytes(self, data: bytes, redacted: bool) -> dict:
         if not redacted:
-            raise ResearchError("artifact must be reviewed and marked redacted")
+            raise ResearchError("证据文件须经检查并标记为已脱敏")
         if len(data) > 10_000_000:
-            raise ResearchError("artifact exceeds 10 MB; split or summarize it")
+            raise ResearchError("证据文件超过 10 MB；请拆分或摘要")
         digest = hashlib.sha256(data).hexdigest()
         path = self.artifacts / digest
         with self.store.locked():
@@ -744,18 +763,18 @@ class ResearchStore:
     def check_refs(self, refs: list[str]) -> None:
         for ref in refs:
             if not re.fullmatch(r"[0-9a-f]{64}", ref):
-                raise ResearchError("evidence ref must be a sha256 digest")
+                raise ResearchError("证据引用必须是 SHA-256 摘要")
             path = self.artifacts / ref
             try:
                 data = path.read_bytes()
             except OSError as exc:
-                raise ResearchError(f"evidence {ref} is unavailable: {exc}") from exc
+                raise ResearchError(f"证据 {ref} 不可用：{exc}") from exc
             if hashlib.sha256(data).hexdigest() != ref:
-                raise ResearchError(f"evidence {ref} has changed")
+                raise ResearchError(f"证据 {ref} 已变化")
 
     def add_candidate(self, value: dict, creator: str) -> dict:
         if not isinstance(value, dict):
-            raise ResearchError("candidate must be an object")
+            raise ResearchError("候选漏洞必须是对象")
         case_id = _required_text(value, "source_case_id")
         case = self.get_case(case_id)
         attempt_id = _id(_required_text(value, "source_attempt_id"), "attempt")
@@ -763,21 +782,21 @@ class ResearchStore:
         if (attempt.get("case_id") != case_id or attempt.get("worker") != creator or
                 attempt.get("execution_status") != "completed" or
                 attempt.get("security_result") != "suspected_vulnerability"):
-            raise ResearchError("candidate needs a completed suspected source attempt by its creator")
+            raise ResearchError("候选需要创建者本人已完成的疑似漏洞来源尝试")
         entry = _required_text(value, "entry_class")
         if entry not in ENTRY_CLASSES:
-            raise ResearchError("invalid entry_class")
+            raise ResearchError("entry_class 无效")
         if entry != case["spec"]["entry_class"] or value.get("boundary_id") != case["spec"]["boundary_id"]:
-            raise ResearchError("candidate entry and boundary must match its source case")
+            raise ResearchError("候选的入口和边界必须与来源用例一致")
         for key in ("boundary_id", "required_capability", "gained_capability",
                     "hypothesis", "observed"):
             _required_text(value, key)
         refs = value.get("evidence_refs")
         if not isinstance(refs, list) or not refs:
-            raise ResearchError("candidate needs evidence_refs")
+            raise ResearchError("候选需要 evidence_refs")
         self.check_refs(refs)
         if not set(refs).intersection(attempt.get("evidence_refs", [])):
-            raise ResearchError("candidate evidence must include source attempt evidence")
+            raise ResearchError("候选证据必须包含来源尝试的证据")
         with self.store.locked():
             cid = "c" + secrets.token_hex(10)
             candidate = dict(value, id=cid, creator=creator, state="hypothesis",
@@ -790,54 +809,54 @@ class ResearchStore:
         _id(candidate_id, "candidate")
         _required_text({"reviewer": reviewer}, "reviewer")
         if not isinstance(review, dict):
-            raise ResearchError("review must be an object")
+            raise ResearchError("复核输入必须是对象")
         decision = review.get("decision")
         if decision not in ("confirmed", "rejected", "needs_evidence"):
-            raise ResearchError("invalid review decision")
+            raise ResearchError("复核决定无效")
         _required_text(review, "reason")
         with self.store.locked():
             path = self.candidates / (candidate_id + ".json")
             candidate = _read(path)
             if candidate["creator"] == reviewer:
-                raise ResearchError("reviewer must differ from candidate creator")
+                raise ResearchError("复核者必须与候选创建者不同")
             if candidate["state"] in ("confirmed", "rejected"):
-                raise ResearchError("candidate already reviewed")
+                raise ResearchError("候选已经复核")
             if decision == "confirmed":
                 if review.get("boundary_crossed") is not True:
-                    raise ResearchError("confirmed finding needs boundary_crossed=true")
+                    raise ResearchError("确认漏洞需要 boundary_crossed=true")
                 if review.get("expected_denial") is not True or review.get("observed_allow") is not True:
-                    raise ResearchError("confirmed finding needs expected denial and observed allow")
+                    raise ResearchError("确认漏洞需要证明预期拒绝且实际允许")
                 if not self.threat.exists():
-                    raise ResearchError("confirmed finding needs a threat model")
+                    raise ResearchError("确认漏洞需要威胁模型")
                 source_case = self.get_case(candidate["source_case_id"])
                 boundary = next((b for b in _read(self.threat)["boundaries"]
                                  if b["id"] == candidate["boundary_id"]), None)
                 if not boundary or boundary["asset_id"] != source_case["spec"]["asset_id"]:
-                    raise ResearchError("candidate boundary is absent from the threat model")
+                    raise ResearchError("候选边界不在威胁模型中")
                 level = review.get("evidence_level")
                 if level not in EVIDENCE_LEVELS and not (candidate["entry_class"] == "local_only" and level is None):
-                    raise ResearchError("invalid evidence_level")
+                    raise ResearchError("evidence_level 无效")
                 if candidate["entry_class"] != "local_only" and level not in ("L3", "L4"):
-                    raise ResearchError("remote finding needs online end-to-end L3/L4 proof")
+                    raise ResearchError("远程漏洞需要线上端到端 L3/L4 证据")
                 if candidate["entry_class"] == "local_only" and review.get("local_proof") is not True:
-                    raise ResearchError("local finding needs local_proof=true")
+                    raise ResearchError("仅本地漏洞需要 local_proof=true")
                 if candidate["entry_class"] == "local_only" and level in ("L2", "L3", "L4"):
-                    raise ResearchError("local-only proof cannot claim online L2/L3/L4")
+                    raise ResearchError("仅本地证据不能宣称线上 L2/L3/L4")
                 environment = review.get("verified_environment")
                 expected_environment = "local" if candidate["entry_class"] == "local_only" else "target"
                 if environment != expected_environment:
-                    raise ResearchError(f"verified_environment must be {expected_environment!r}")
+                    raise ResearchError(f"verified_environment 必须是 {expected_environment!r}")
                 if candidate["entry_class"] != "local_only" and review.get("last_hop_verified") is not True:
-                    raise ResearchError("remote finding needs last_hop_verified=true")
+                    raise ResearchError("远程漏洞需要 last_hop_verified=true")
                 impact_type = review.get("impact_type")
                 if impact_type not in ("unauthorized_read", "unauthorized_write", "privilege_escalation",
                                        "arbitrary_command_execution", "complete_control"):
-                    raise ResearchError("confirmed finding needs a valid impact_type")
+                    raise ResearchError("确认漏洞需要有效的 impact_type")
                 if level == "L4" and impact_type not in ("arbitrary_command_execution", "complete_control"):
-                    raise ResearchError("L4 requires arbitrary command execution or complete control")
+                    raise ResearchError("L4 需要任意命令执行或完全控制的证据")
                 severity = review.get("assessed_severity", "unrated")
                 if severity not in ("unrated", "low", "medium", "high", "critical"):
-                    raise ResearchError("invalid assessed_severity")
+                    raise ResearchError("assessed_severity 无效")
                 if severity != "unrated":
                     _required_text(review, "severity_reason")
                 for field in ("root_cause", "remediation", "reproduction_summary"):
@@ -845,15 +864,15 @@ class ResearchStore:
                         _required_text(review, field)
                 exploit_steps = review.get("exploit_steps", [])
                 if not isinstance(exploit_steps, list):
-                    raise ResearchError("exploit_steps must be an array")
+                    raise ResearchError("exploit_steps 必须是数组")
                 for step in exploit_steps:
                     if not isinstance(step, dict):
-                        raise ResearchError("each exploit step must be an object")
+                        raise ResearchError("每个利用步骤必须是对象")
                     _required_text(step, "description")
                     step_attempt = _id(_required_text(step, "attempt_id"), "attempt")
                     step_record = _read(self.attempts / (step_attempt + ".json"))
                     if step_record["execution_status"] != "completed":
-                        raise ResearchError("confirmed exploit steps need completed attempts")
+                        raise ResearchError("已确认的利用步骤需要已完成的尝试记录")
                 verification_id = _id(_required_text(review, "verification_attempt_id"), "attempt")
                 verification = _read(self.attempts / (verification_id + ".json"))
                 if (verification_id == candidate["source_attempt_id"] or
@@ -861,16 +880,16 @@ class ResearchStore:
                         verification.get("worker") != reviewer or
                         verification.get("execution_status") != "completed" or
                         verification.get("security_result") != "suspected_vulnerability"):
-                    raise ResearchError("confirmed finding needs a separate suspected verification attempt by reviewer")
+                    raise ResearchError("确认漏洞需要复核者独立完成的疑似漏洞验证尝试")
                 refs = review.get("evidence_refs")
                 if not isinstance(refs, list) or not refs:
-                    raise ResearchError("confirmed finding needs independent evidence_refs")
+                    raise ResearchError("确认漏洞需要独立的 evidence_refs")
                 self.check_refs(refs)
                 if not set(refs).intersection(verification.get("evidence_refs", [])):
-                    raise ResearchError("review evidence must include verification attempt evidence")
+                    raise ResearchError("复核证据必须包含验证尝试的证据")
                 source_attempt = _read(self.attempts / (candidate["source_attempt_id"] + ".json"))
                 if not set(verification["evidence_refs"]).difference(source_attempt["evidence_refs"]):
-                    raise ResearchError("independent verification needs at least one new evidence artifact")
+                    raise ResearchError("独立验证至少需要一份新证据文件")
                 fid = "v" + secrets.token_hex(10)
                 finding = {"id": fid, "candidate_id": candidate_id,
                            "source_case_id": candidate["source_case_id"],
@@ -914,16 +933,16 @@ class ResearchStore:
         candidates = self.list_candidates()
         lines = [f"# {status['engagement']} 阶段性渗透测试报告", "",
                  f"生成时间：{utc_now()}", "",
-                 f"项目状态：{status['policy_state']}；策略 SHA-256：{ref['sha256']}", "",
+                 f"项目状态：{display_label(status['policy_state'])}；策略 SHA-256：{ref['sha256']}", "",
                  f"授权目标：{', '.join(t['id'] for t in policy['targets'])}", "",
                  f"测试用例：{status['cases']}；执行尝试：{len(attempts)}；候选：{len(candidates)}；已确认漏洞：{status['findings']}", "",
                  "证据等级 L1–L4 衡量验证进度，不代表严重程度；仅本地复现单独标注。", "",
                  "## 产品画像与威胁边界", ""]
         if self.profile.exists():
             for claim in _read(self.profile)["claims"]:
-                lines.append(f"- 画像：{claim['statement']}（{claim['source_type']}；"
+                lines.append(f"- 画像：{claim['statement']}（{display_label(claim['source_type'])}；"
                              f"来源 {claim['source']}；{claim['observed_at']}；"
-                             f"置信度 {claim['confidence']}）")
+                             f"置信度 {display_label(claim['confidence'])}）")
         else:
             lines.append("- 产品画像尚未记录。")
         if self.threat.exists():
@@ -941,10 +960,10 @@ class ResearchStore:
         for finding in findings:
             level = finding["evidence_level"] or "未达线上 L1–L4（仅本地复现）"
             lines.extend([f"### {finding['id']}", "",
-                          f"入口：{finding['entry_class']}；边界：{finding['boundary_id']}；"
-                          f"证据等级：{level}；严重程度：{finding.get('assessed_severity', 'unrated')}", "",
+                          f"入口：{display_label(finding['entry_class'])}；边界：{finding['boundary_id']}；"
+                          f"证据等级：{level}；严重程度：{display_label(finding.get('assessed_severity', 'unrated'))}", "",
                           f"原权限：{finding['required_capability']}；新增能力：{finding['gained_capability']}", "",
-                          f"影响类型：{finding.get('impact_type', 'unrated')}；验证环境：{finding.get('verified_environment', 'unknown')}；"
+                          f"影响类型：{display_label(finding.get('impact_type', 'unrated'))}；验证环境：{display_label(finding.get('verified_environment', 'unknown'))}；"
                           f"最后一跳：{'已验证' if finding.get('last_hop_verified') else '仅本地/未在线上验证'}", "",
                           f"验证理由：{finding['reason']}", "",
                           f"复现摘要：{finding.get('reproduction_summary') or '见来源与复现尝试'}", "",
@@ -962,7 +981,7 @@ class ResearchStore:
         if not pending:
             lines.append("无。")
         for candidate in pending:
-            lines.extend([f"- {candidate['id']}：{candidate['state']}；边界 {candidate['boundary_id']}；"
+            lines.extend([f"- {candidate['id']}：{display_label(candidate['state'])}；边界 {candidate['boundary_id']}；"
                           f"观察 {candidate['observed']}；复核 {candidate.get('review_reason', '待复核')}"])
         lines.extend(["", "## 失败、中断与策略阻止", ""])
         failures = [a for a in attempts if a["execution_status"] in
@@ -972,7 +991,7 @@ class ResearchStore:
             lines.append("无。")
         for attempt in failures:
             result = attempt.get("security_result") or attempt["execution_status"]
-            lines.extend([f"- {attempt['id']}：{result}；用例 {attempt['case_id']}；"
+            lines.extend([f"- {attempt['id']}：{display_label(result)}；用例 {attempt['case_id']}；"
                           f"工作者 {attempt['worker']}；原因 {attempt.get('error') or attempt.get('observed') or '未记录'}"])
         lines.extend(["", "## 二进制崩溃样本", ""])
         crashes = [_read(path) for path in sorted((self.root / "crashes").glob("*.json"))]
@@ -982,9 +1001,10 @@ class ResearchStore:
             latest_triage = (crash.get("triage_history") or [None])[-1]
             lines.append(f"- {crash['id']}：资产 {crash['asset_id']}；"
                          f"版本 {crash['target_version']}；信号 {crash['signal']}；"
-                         f"出现 {len(crash['occurrences'])} 次；状态 {crash['state']}。"
+                         f"出现 {len(crash['occurrences'])} 次；状态 {display_label(crash['state'])}。"
                          f"研判 {latest_triage['reason'] if latest_triage else '待研判'}。"
                          "崩溃记录不等于已确认漏洞。")
         lines.extend(["", "## 账本汇总", "",
-                      json.dumps(status["case_results"], ensure_ascii=False, sort_keys=True), ""])
+                      json.dumps({display_label(key): count for key, count in status["case_results"].items()},
+                                 ensure_ascii=False, sort_keys=True), ""])
         return "\n".join(lines) + "\n"

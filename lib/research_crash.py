@@ -1,4 +1,4 @@
-"""Deduplicated crash corpus records for binary research cases."""
+"""二进制研究用例的崩溃样本去重记录。"""
 from __future__ import annotations
 
 import hashlib
@@ -12,36 +12,36 @@ from research import ResearchError, ResearchStore, _id, _read, _required_text, _
 
 def record_crash(rs: ResearchStore, value: dict, worker: str) -> dict:
     if not isinstance(value, dict):
-        raise ResearchError("crash input must be an object")
+        raise ResearchError("crash 输入必须是对象")
     _required_text({"worker": worker}, "worker")
     case_id = _required_text(value, "case_id")
     case = rs.get_case(case_id)
     policy, _ = rs.load_policy()
     target = next((t for t in policy["targets"] if t["id"] == case["spec"]["asset_id"]), None)
     if not target or target.get("type") != "binary":
-        raise ResearchError("crash case must reference a configured binary target")
+        raise ResearchError("崩溃用例必须引用项目配置中的二进制目标")
     sample = Path(_required_text(value, "input_path"))
     try:
         if sample.stat().st_size > 10_000_000:
-            raise ResearchError("crash input exceeds 10 MB")
+            raise ResearchError("崩溃输入超过 10 MB")
         data = sample.read_bytes()
     except OSError as exc:
-        raise ResearchError(f"cannot read crash input: {exc}") from exc
+        raise ResearchError(f"无法读取崩溃输入：{exc}") from exc
     if len(data) > 10_000_000:
-        raise ResearchError("crash input exceeds 10 MB")
+        raise ResearchError("崩溃输入超过 10 MB")
     signal = _required_text(value, "signal").upper()
     signature = re.sub(r"0x[0-9a-fA-F]+", "0xADDR",
                        _required_text(value, "stack_signature")).lower()
     environment = _required_text(value, "repro_environment")
     reproducible = value.get("reproducible")
     if not isinstance(reproducible, bool):
-        raise ResearchError("reproducible must be a boolean")
+        raise ResearchError("reproducible 必须是布尔值")
     source_attempt_id = value.get("source_attempt_id")
     if source_attempt_id is not None:
         _id(source_attempt_id, "attempt")
         attempt = _read(rs.attempts / (source_attempt_id + ".json"))
         if attempt["case_id"] != case_id:
-            raise ResearchError("source attempt belongs to another case")
+            raise ResearchError("来源尝试属于另一个用例")
     key = {"asset_id": target["id"], "binary_sha256": target["sha256"].lower(),
            "target_version": case["spec"]["target_version"],
            "signal": signal, "stack_signature": signature}
@@ -85,18 +85,18 @@ def list_crashes(rs: ResearchStore) -> list[dict]:
 
 def triage_crash(rs: ResearchStore, crash_id: str, value: dict, worker: str) -> dict:
     if not isinstance(crash_id, str) or not re.fullmatch(r"[0-9a-f]{64}", crash_id):
-        raise ResearchError("invalid crash group id")
+        raise ResearchError("崩溃组 ID 无效")
     if not isinstance(value, dict):
-        raise ResearchError("crash triage must be an object")
+        raise ResearchError("崩溃研判输入必须是对象")
     _required_text({"worker": worker}, "worker")
     state = value.get("state")
     if state not in ("needs_reproduction", "non_security", "security_relevant",
                      "potentially_exploitable"):
-        raise ResearchError("invalid crash triage state")
+        raise ResearchError("崩溃研判状态无效")
     reason = _required_text(value, "reason")
     refs = value.get("evidence_refs", [])
     if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
-        raise ResearchError("evidence_refs must be an array of strings")
+        raise ResearchError("evidence_refs 必须是字符串数组")
     rs.check_refs(refs)
     with rs.store.locked():
         path = rs.root / "crashes" / (crash_id + ".json")

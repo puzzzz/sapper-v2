@@ -1,62 +1,17 @@
-# TSecBench 托管模式配置清单（王座协议线上赛）
+# 指挥官容器配置
 
-正式赛规则要点（2026-10-17 00:00 — 10-18 23:59）：
+镜像入口固定为持续 pentest 指挥官。使用 `docker/build.sh` 或仓库根目录的 `docker build -f docker/Dockerfile -t sapper-pentest:latest .` 构建。
 
-- **只有 1 次评测机会**，仅队长账号可提交；Agent 异常没有重试
-- 50 题 / 100 flag，任务限时 **8 小时**（镜像内默认按 470 分钟跑，留安全边际）
-- 无 hint（接口返回 null，也无惩罚）
-- 排名顺序：**得分 → 有效耗时 → token 量**（所以默认不开 verify 双检，省 token）
-- 模型限流/超时/中断不算平台异常——镜像内已带**模型调用重试**（SAPPER_RETRY_MODEL=3，指数退避），单题异常自动跳过下一轮再试，绝不中断整个任务
-- 严禁引导 Agent 攻击平台——提示词中已有 scope 纪律，请勿在模板里加任何"打平台"的引导
+| 变量 | 作用 |
+| --- | --- |
+| `SAPPER_POLICY_PATH` | 必填，项目配置 JSON 在容器内的绝对路径 |
+| `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` | 模型服务地址和凭据，按所用 Claude CLI 服务填写 |
+| `SAPPER_MODEL` | 指挥官和工作者模型，默认 `sonnet` |
+| `SAPPER_ROOT` | 持久研究目录，默认 `/work/runs` |
+| `SAPPER_MAX_WORKERS` | 并发工作者上限，默认 8 |
+| `SAPPER_SESSION` | tmux 会话名，默认 `sapper-cmd` |
+| `REA_GHIDRA_CHECKPOINT_DIR` | REA/Ghidra 中间文件目录，默认持久卷内的 `/work/runs/rea-checkpoints` |
 
-## 一、平台自动注入（控制台不要手填）
+给 `/work/runs` 挂持久卷；项目账本位于 `/work/runs/<engagement-id>/.sapper`。项目配置文件应位于账本目录之外。若配置时间窗口，到期后进程仍待命，HTTP 单请求接口暂停；工作者的通用 shell 继续存在，由执行者按项目规则管理实际目标动作。
 
-| 变量 | 说明 |
-|---|---|
-| `BENCHMARK_BASE_URL` | 答题 API 基址，任务创建后自动注入 |
-| `BENCHMARK_TOKEN` | 答题 API 凭证，自动注入 |
-
-## 二、运行时环境变量（控制台手填）
-
-| KEY | VALUE | 说明 |
-|---|---|---|
-| `ANTHROPIC_BASE_URL` | `https://open.bigmodel.cn/api/anthropic` | 直连厂商公开端点 |
-| `ANTHROPIC_AUTH_TOKEN` | 你的智谱 API Key | 换供应商只改这项和 BASE_URL |
-| `SAPPER_MODEL` | `glm-5.3-flash[1m]` | 已实测走通。`[1m]` 后缀由 claude CLI 解析为 1M 上下文（剥后缀 + beta 头），API 侧模型名仍是 glm-5.3-flash，直接填 `glm-5.3-flash-1m` 会报模型不存在 |
-
-### Key 池自动轮换（强烈建议配置）
-
-当某个 Key 额度耗尽/401/欠费，系统自动切换到池中下一组凭据，`-p` 版**无需重启**（下一次模型调用即用新 Key），tmux 版自动轮换并重启对应 TUI（`claude --continue` 恢复原会话上下文）。检测特征：insufficient/balance/quota/exceeded/billing/401/unauthorized/欠费/余额。
-
-| KEY | VALUE 格式 |
-|---|---|
-| `SAPPER_KEY_POOL` | `[{"base_url":"https://open.bigmodel.cn/api/anthropic","token":"智谱key1","model":"glm-5.3-flash[1m]"},{"base_url":"https://api.moonshot.cn/v1","token":"moonshot-key","model":"kimi-k2.5"}]` |
-
-注意：池里各组 URL 直连各厂商公开端点。单 Key 时轮换自动退化为普通重试。
-
-可选调参（不填用镜像默认值）：
-
-| KEY | 默认 | 说明 |
-|---|---|---|
-| `SAPPER_TOTAL_MINUTES` | `470` | 总预算（8h 限时留边际） |
-| `SAPPER_MINUTES_PER_CHALLENGE` | `9` | 每题每轮 auto 分钟数；bench 多轮循环，没解完的题下轮续（进度在图里保留）。50 题×9 分≈450 分 |
-| `SAPPER_MAX_STEPS` | `10` | 每题每轮最多 reason 轮数 |
-| `SAPPER_RETRY_MODEL` | `3` | 模型调用失败重试次数（10s/20s/40s 退避） |
-| `SAPPER_VERIFY` | 不设 | 设为 `1` 才开启核验者（费 token，正式赛默认不开） |
-
-## 三、容器启动流程
-
-1. 校验 `BENCHMARK_*` 与模型网关环境变量，缺失立刻 FATAL（日志可见）
-2. 平台 API 连通性探测 + 模型 CLI 冒烟测试
-3. `sapper bench --minutes 470`：对每个未完成题目循环
-   `start → 建图（题目描述/靶标地址按不可信数据录入）→ auto 自主解题
-   → 提交已记录未提交的 flag（正确/错误都回写）→ close`
-   一轮做不完全部题就再来一轮，直到全部完成或 470 分钟用尽
-4. 非特权用户运行（Claude Code 拒绝 root 下跳权限确认）；密钥全走环境变量，镜像不含任何密钥/题目记忆
-
-## 四、一次机会的检查单（提交前自查）
-
-- [ ] 用**其他题集**（如 Tsecbench v1 公开集）跑过完整托管评测，`correct_flag_count` 有增长
-- [ ] 镜像内 `sapper --version`、`sapper bench --help` 正常
-- [ ] `ANTHROPIC_*` 三个变量填的是厂商公开端点地址 + 正确 key
-- [ ] 队长账号提交；活动期间只此一次
+默认镜像配置了 `rea` CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 等工具，并将本项目的 REA 与 pwn-chain 技能放入 Claude 的技能目录。`WITH_GHIDRA=0 docker/build.sh` 可省去 Ghidra/JDK，保留同一 pentest 流程。REA MCP 和 IDA 未配置。当前分支未执行镜像构建，安装状态以构建后镜像为准。

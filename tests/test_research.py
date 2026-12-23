@@ -70,7 +70,7 @@ class ResearchStoreTests(unittest.TestCase):
         attempt = self.rs.claim_case(case["id"], "worker-a")
         renewed = self.rs.renew_attempt(attempt["id"], "worker-a", 1200)
         self.assertGreater(renewed["expires_at"], 0)
-        with self.assertRaisesRegex(research.ResearchError, "already claimed"):
+        with self.assertRaisesRegex(research.ResearchError, "已被领取"):
             self.rs.claim_case(case["id"], "worker-b")
         finished = self.rs.finish_attempt(attempt["id"], "worker-a", {
             "execution_status": "completed", "security_result": "negative",
@@ -78,7 +78,7 @@ class ResearchStoreTests(unittest.TestCase):
         })
         self.assertEqual(finished["security_result"], "negative")
         self.assertEqual(len(self.rs.attempt_history(case["id"])), 1)
-        with self.assertRaisesRegex(research.ResearchError, "completed case already has a result"):
+        with self.assertRaisesRegex(research.ResearchError, "已完成用例已有结果"):
             self.rs.claim_case(case["id"], "worker-a")
         self.assertEqual(self.rs.status()["case_results"], {"negative": 1})
 
@@ -105,7 +105,7 @@ class ResearchStoreTests(unittest.TestCase):
         path.write_text(json.dumps(state))
         self.assertEqual(self.rs.reconcile(), [attempt["id"]])
         self.assertEqual(self.rs.attempt_history(case["id"])[0]["execution_status"], "interrupted")
-        with self.assertRaisesRegex(research.ResearchError, "needs --reason"):
+        with self.assertRaisesRegex(research.ResearchError, "需要 --reason"):
             self.rs.claim_case(case["id"], "worker-b")
 
     def test_orphaned_attempt_is_recovered_without_replay(self):
@@ -118,7 +118,7 @@ class ResearchStoreTests(unittest.TestCase):
         path.write_text(json.dumps(state))
         self.assertEqual(self.rs.reconcile(), [attempt["id"]])
         self.assertEqual(self.rs.get_case(case["id"])["last_result"], "interrupted")
-        with self.assertRaisesRegex(research.ResearchError, "needs --reason"):
+        with self.assertRaisesRegex(research.ResearchError, "需要 --reason"):
             self.rs.claim_case(case["id"], "worker-b")
 
     def test_committed_result_survives_crash_before_case_update(self):
@@ -134,7 +134,7 @@ class ResearchStoreTests(unittest.TestCase):
         case_path.write_text(json.dumps(case_state))
         self.assertEqual(self.rs.reconcile(), [])
         self.assertEqual(self.rs.get_case(case["id"])["last_result"], "negative")
-        with self.assertRaisesRegex(research.ResearchError, "completed case"):
+        with self.assertRaisesRegex(research.ResearchError, "已完成用例"):
             self.rs.claim_case(case["id"], "worker-b")
 
     def test_candidate_requires_independent_end_to_end_review(self):
@@ -167,7 +167,7 @@ class ResearchStoreTests(unittest.TestCase):
                   "verification_attempt_id": verification["id"],
                   "verified_environment": "target", "last_hop_verified": True,
                   "impact_type": "unauthorized_read"}
-        with self.assertRaisesRegex(research.ResearchError, "reviewer must differ"):
+        with self.assertRaisesRegex(research.ResearchError, "复核者必须与候选创建者不同"):
             self.rs.review_candidate(candidate["id"], review, "worker-a")
         with self.assertRaisesRegex(research.ResearchError, "L3/L4"):
             self.rs.review_candidate(candidate["id"], review, "worker-b")
@@ -181,7 +181,7 @@ class ResearchStoreTests(unittest.TestCase):
         policy = json.loads(self.policy_path.read_text())
         policy["authorization_ref"] = "changed"
         self.policy_path.write_text(json.dumps(policy), encoding="utf-8")
-        with self.assertRaisesRegex(research.ResearchError, "policy changed"):
+        with self.assertRaisesRegex(research.ResearchError, "项目配置已变化"):
             self.rs.status()
         refreshed = self.rs.refresh_policy()
         self.assertEqual(refreshed["id"], "lab-1")
@@ -190,7 +190,7 @@ class ResearchStoreTests(unittest.TestCase):
 
     def test_preauth_never_accepts_trigger_credentials(self):
         spec = dict(self.spec, trigger_credentials=["ssh-admin"])
-        with self.assertRaisesRegex(research.ResearchError, "including SSH"):
+        with self.assertRaisesRegex(research.ResearchError, "包括 SSH"):
             self.rs.propose_case(spec, "worker-a")
 
     def test_concurrent_claim_has_one_winner(self):
@@ -251,7 +251,7 @@ class ResearchStoreTests(unittest.TestCase):
                   "evidence_level": "L3", "evidence_refs": [second_digest],
                   "verified_environment": "local", "impact_type": "privilege_escalation",
                   "verification_attempt_id": second["id"]}
-        with self.assertRaisesRegex(research.ResearchError, "cannot claim online L3/L4"):
+        with self.assertRaisesRegex(research.ResearchError, "不能宣称线上 L2/L3/L4"):
             self.rs.review_candidate(candidate["id"], review, "b")
         review["evidence_level"] = None
         self.rs.review_candidate(candidate["id"], review, "b")
@@ -320,10 +320,10 @@ class ScopedHTTPTests(unittest.TestCase):
                     "preconditions": [], "test_variant": "local-path-x",
                     "trigger_location": "remote", "trigger_credentials": [],
                 }, "test")
-                with self.assertRaisesRegex(research.ResearchError, "outside the case target"):
+                with self.assertRaisesRegex(research.ResearchError, "不属于当前用例的目标"):
                     research_http.probe(rs, {"case_id": case["id"],
                         "url": f"http://localhost:{port}/x", "action_class": "test_account_read"}, "test")
-                with self.assertRaisesRegex(research.ResearchError, "preauth HTTP case"):
+                with self.assertRaisesRegex(research.ResearchError, "登录前 HTTP 用例"):
                     research_http.probe(rs, {"case_id": case["id"],
                         "url": f"http://127.0.0.1:{port}/x", "action_class": "test_account_read",
                         "headers": {"Authorization": "synthetic"}}, "test")

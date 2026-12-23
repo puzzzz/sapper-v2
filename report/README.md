@@ -1,6 +1,6 @@
 # 渗透研究报告口径
 
-本目录记录 `SAPPER_MODE=pentest` 的报告判定。`sapper research report` 读取测试账本与已确认 finding 生成阶段性报告；生成报告不会结束项目。
+本目录记录 pentest 报告的判定。`sapper research report` 读取测试账本与已确认 finding 生成阶段性报告；生成报告不会结束项目。
 
 ## L1–L4 是证据等级
 

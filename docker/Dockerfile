@@ -1,104 +1,66 @@
-# sapper agent image for TSecBench hosted mode ( Throne Protocol qualifier ).
-#
-# Match rules (2026-10-17/18 online round):
-#   - ONE submission attempt, 8h task limit, 50 challenges / 100 flags
-#   - ranked by score, then elapsed time, then TOKEN USAGE
-#   - no hints; model rate-limits are NOT grounds for a retry
-#   - logs/trace are NOT viewable -> the image must fail loud, never hang
-#
-# Build:  docker build -f docker/Dockerfile -t sapper-agent:latest .
-# Export: bash docker/build.sh          ->  dist/sapper-agent.tar.gz
+# 纯渗透研究指挥官镜像：工具集中安装，复用单一模型运行时。
+FROM node:24.22.3-bookworm-slim AS node_runtime
+
 FROM kalilinux/kali-rolling:latest
+ARG WITH_GHIDRA=1
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    PATH="/home/agent/.local/bin:${PATH}" \
+    PATH="/home/agent/.local/bin:/usr/local/bin:${PATH}" \
     PYTHONUNBUFFERED=1 \
-    SAPPER_MODEL=glm-5.3-flash[1m] \
-    SAPPER_TOTAL_MINUTES=470 \
-    SAPPER_MINUTES_PER_CHALLENGE=9 \
-    SAPPER_MAX_STEPS=10 \
-    SAPPER_RETRY_MODEL=3 \
-    SAPPER_ROOT=/work/runs
+    SAPPER_ROOT=/work/runs \
+    SAPPER_LIB_DIR=/opt/sapper/lib \
+    SAPPER_PENTEST_TEMPLATES=/opt/sapper/templates/pentest \
+    REA_GHIDRA_CHECKPOINT_DIR=/work/runs/rea-checkpoints \
+    SAPPER_MODEL=sonnet
 
-# --- offensive tooling (kali repo, curated to stay < 3GB) -------------------
-# Pin a reliable mirror: the default http.kali.org redirect can land on
-# mirrors that fail to resolve in build sandboxes.
-RUN echo 'deb http://mirrors.tuna.tsinghua.edu.cn/kali kali-rolling main contrib non-free non-free-firmware' \
-        > /etc/apt/sources.list \
-    && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# REA 6.9.0 需要符合版本要求的 Node 24；从官方镜像复制运行时。
+COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node_runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# 情报收集与原生分析工具在同一次 apt 安装中处理；Ghidra 会带入所需 JDK。
+RUN case "$WITH_GHIDRA" in \
+        1) set -- ghidra ;; \
+        0) set -- ;; \
+        *) echo "WITH_GHIDRA 只能为 0 或 1" >&2; exit 2 ;; \
+    esac \
+    && apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq unzip zip file xxd less vim \
-        procps psmisc lsof tcpdump iproute2 iputils-ping net-tools \
-        python3 python3-pip \
-        nodejs npm \
-        netcat-traditional socat \
-        dnsutils whois \
-        openssl \
-        nmap masscan \
-        whatweb wafw00f nikto \
-        gobuster ffuf dirb wfuzz \
-        sqlmap \
-        hydra \
-        binwalk steghide exiftool \
-        libgmp-dev libmpfr-dev libmpc-dev \
-        redis-tools default-mysql-client postgresql-client \
-        gdb checksec \
-        smbclient smbmap \
-        ldap-utils \
-        enum4linux \
-        responder impacket-scripts \
-        proxychains4 \
-        seclists \
-        sudo \
-    && rm -rf /var/lib/apt/lists/* \
-    && du -sh /usr/share/seclists \
-    && rm -rf /usr/share/seclists/IOCs \
-              /usr/share/seclists/Misc /usr/share/seclists/Username_Lists \
-              /usr/share/seclists/Discovery/DNS \
-    && rm -rf /usr/share/doc /usr/share/man /usr/share/vim/vim*/doc \
-    && du -sh /usr/share/seclists
+        procps psmisc lsof iproute2 iputils-ping net-tools tcpdump \
+        python3 python3-pip libatomic1 \
+        tmux ripgrep binutils patchelf cpio \
+        gdb checksec radare2 afl++ qemu-user \
+        netcat-traditional socat dnsutils whois openssl \
+        nmap masscan whatweb wafw00f nikto gobuster ffuf wfuzz sqlmap nuclei \
+        proxychains4 ruby "$@" \
+    && rm -rf /var/lib/apt/lists/*
 
-# nuclei (Go release) — CVE-template runner referenced by the kb.
-# The zip is downloaded on the host (proxy) and shipped via build context:
-# the build sandbox cannot reach github.
-COPY docker/nuclei.zip /tmp/nuclei.zip
-RUN unzip -o /tmp/nuclei.zip -d /usr/local/bin nuclei \
-    && chmod +x /usr/local/bin/nuclei && rm -f /tmp/nuclei.zip
-
-# --- model CLI --------------------------------------------------------------
-# --allow-scripts: kali's npm blocks postinstall by default, but claude-code
-# ships a native binary that its postinstall (node install.cjs) must fetch.
-RUN npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
-    && claude --version \
+RUN pip3 install --no-cache-dir --break-system-packages \
+        pwntools ROPgadget ropper pycryptodome sympy \
+    && gem install one_gadget --no-document \
+    && npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
+    && npm install -g rea-agents@6.9.0 \
     && npm cache clean --force
 
-# --- python extras ----------------------------------------------------------
-RUN pip3 install --no-cache-dir --break-system-packages \
-        requests pyjwt "unicorn==2.0.1.post1" pwntools \
-        pycryptodome sympy ROPgadget ropper
-# heavy/compiled extras: failure here must not kill the build (kb mentions them
-# as optional; stdlib+sympy covers most crypto)
-RUN pip3 install --no-cache-dir --break-system-packages gmpy2 z3-solver \
-        || echo "WARN: gmpy2/z3 unavailable — continuing without them"
+COPY lib/ /opt/sapper/lib/
+COPY templates/pentest/ /opt/sapper/templates/pentest/
+COPY docker/commander/ /opt/sapper/docker/commander/
+COPY skills/pwn-chain/ /opt/sapper/skills/pwn-chain/
+COPY skills/rea/ /opt/sapper/skills/rea/
+COPY README.md LICENSE AGENTS.md /opt/sapper/
 
-# --- sapper -----------------------------------------------------------------
-COPY lib/        /opt/sapper/lib/
-COPY templates/  /opt/sapper/templates/
-COPY kb/         /opt/sapper/kb/
-COPY README.md LICENSE SKILL.md /opt/sapper/
-
-# --- non-root agent user ----------------------------------------------------
-# Claude Code refuses --dangerously-skip-permissions as root; run unprivileged
-# with a writable HOME for the model CLI's state.
 RUN useradd -m -s /bin/bash agent \
-    && mkdir -p /home/agent/.local/bin /work/runs \
-    && ln -sf /opt/sapper/lib/sapper.py /home/agent/.local/bin/sapper \
+    && mkdir -p /work/runs /home/agent/.local/bin /home/agent/.claude/skills \
+    && ln -s /opt/sapper/lib/sapper.py /home/agent/.local/bin/sapper \
+    && ln -s /opt/sapper/skills/pwn-chain /home/agent/.claude/skills/pwn-chain \
+    && ln -s /opt/sapper/skills/rea /home/agent/.claude/skills/rea \
     && chmod +x /opt/sapper/lib/sapper.py \
-    && chown -R agent:agent /work /opt/sapper /home/agent
-
-COPY docker/entrypoint.sh /usr/local/bin/sapper-entrypoint
-RUN chmod +x /usr/local/bin/sapper-entrypoint
+             /opt/sapper/docker/commander/entrypoint.sh \
+             /opt/sapper/docker/commander/worker.sh \
+             /opt/sapper/docker/commander/watchdog.sh \
+    && chown -R agent:agent /work /home/agent /opt/sapper/docker/commander
 
 USER agent
 WORKDIR /work
-ENTRYPOINT ["/usr/local/bin/sapper-entrypoint"]
+ENTRYPOINT ["/opt/sapper/docker/commander/entrypoint.sh"]

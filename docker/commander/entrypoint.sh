@@ -1,181 +1,124 @@
 #!/usr/bin/env bash
-# entrypoint.sh — commander-architecture container start (unit 4).
-#
-# Brings up tmux session 'sapper-cmd' (window 0 = 'commander'), starts the
-# watchdog guardian in the background, boots the claude commander TUI and
-# injects its bootstrap prompt, then stays in the foreground so the container
-# lives exactly as long as the campaign does.
-#
-# Failure modes handled:
-#   - missing platform/gateway env               -> fail loud (FATAL) before anything starts
-#   - platform unreachable                       -> fail loud (no silent hang: logs are not viewable)
-#   - model gateway dead / wrong key             -> smoke test warns (loops rotate keys later)
-#   - first-boot claude trust dialogs            -> global + per-cwd preset, Down+Enter auto-accept
-#   - commander TUI dies                         -> pane ends with DRIVE_PANE_EXITED; watchdog relaunches
-#   - watchdog process crash                     -> entrypoint supervises + respawns (<=3) until deadline
-#   - post-deadline resurrection                 -> once now >= END_AT a dead watchdog is NOT respawned
-#                                                   (a fresh watchdog would restart a full new budget)
-#   - invisible logs                             -> drive.log is tailed to stdout (docker logs)
-set -uo pipefail
-
-if [[ "${SAPPER_MODE:-ctf}" == "pentest" ]]; then
-  exec bash "${SAPPER_PENTEST_ENTRYPOINT:-/opt/sapper/docker/commander/entrypoint-pentest.sh}" "$@"
-fi
-
-log() { printf '[sapper-cmd] %s\n' "$*"; }
-die() { printf '[sapper-cmd] FATAL: %s\n' "$*" >&2; exit 1; }
+# 持续渗透研究指挥官入口。
+set -euo pipefail
 
 ROOT="${SAPPER_ROOT:-/work/runs}"
+POLICY="${SAPPER_POLICY_PATH:?请将 SAPPER_POLICY_PATH 设为操作者提供的项目配置文件}"
+SAPPER="${SAPPER_BIN:-sapper}"
+LIB_DIR="${SAPPER_LIB_DIR:-/opt/sapper/lib}"
+MODEL="${SAPPER_MODEL:-sonnet}"
+SESSION="${SAPPER_SESSION:-sapper-cmd}"
+WATCHDOG="${SAPPER_PENTEST_WATCHDOG:-/opt/sapper/docker/commander/watchdog.sh}"
+SKILL="${SAPPER_PENTEST_SKILL:-/opt/sapper/docker/commander/SKILL.md}"
 LOG="$ROOT/drive.log"
-MODEL="${SAPPER_MODEL:-glm-5.3[1m]}"   # commander brain: SMART tier
-TOTAL_MIN="${SAPPER_TOTAL_MINUTES:-470}"
-SESSION=sapper-cmd
-CMD_HOME="$ROOT/commander-home"
-WATCHDOG=/opt/sapper/docker/commander/watchdog.sh
 
-# ---- 1. required env (platform + model gateway) ----------------------------
-[[ -n "${BENCHMARK_BASE_URL:-}" ]] || die "BENCHMARK_BASE_URL is not set"
-[[ -n "${BENCHMARK_TOKEN:-}" ]] || die "BENCHMARK_TOKEN is not set"
-: "${ANTHROPIC_BASE_URL:?set ANTHROPIC_BASE_URL}"
-: "${ANTHROPIC_AUTH_TOKEN:?set ANTHROPIC_AUTH_TOKEN}"
-export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+log() { printf '[pentest] %s\n' "$*" | tee -a "$LOG" >&2; }
+mkdir -p "$ROOT"
+mkdir -p "${REA_GHIDRA_CHECKPOINT_DIR:-$ROOT/rea-checkpoints}"
+[[ -f "$POLICY" ]] || { log "项目配置文件不存在：$POLICY"; exit 1; }
+[[ -f "$SKILL" ]] || { log "指挥官提示词不存在：$SKILL"; exit 1; }
+command -v "$SAPPER" >/dev/null || { log "找不到 sapper 命令：$SAPPER"; exit 1; }
+command -v claude >/dev/null || { log "找不到 claude 命令"; exit 1; }
+command -v tmux >/dev/null || { log "找不到 tmux 命令"; exit 1; }
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 \
        DISABLE_ERROR_REPORTING=1 DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
 
-# ---- 2. model CLI state ----------------------------------------------------
-mkdir -p "$HOME/.claude"
-cat > "$HOME/.claude.json" <<JSON
-{"hasCompletedOnboarding": true, "theme": "dark", "hasTrustDialogAccepted": true}
-JSON
-[[ -f "$HOME/.claude/settings.json" ]] || \
-  echo '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' > "$HOME/.claude/settings.json"
+ENGAGEMENT_ID=$(PYTHONPATH="$LIB_DIR" python3 - "$POLICY" <<'PY'
+import json, re, sys
+from research import validate_policy
+policy = validate_policy(json.load(open(sys.argv[1], encoding="utf-8")))
+value = policy["id"]
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+    raise SystemExit("项目 ID 不符合安全路径格式")
+print(value)
+PY
+)
+STORE="$ROOT/$ENGAGEMENT_ID/.sapper"
+CMD_HOME="$ROOT/$ENGAGEMENT_ID/commander-home"
+STATE="$ROOT/$ENGAGEMENT_ID/commander-state.md"
+export SAPPER_ROOT="$ROOT" SAPPER_PENTEST_STORE="$STORE"
+export SAPPER_POLICY_PATH="$POLICY" SAPPER_PENTEST_SKILL="$SKILL" SAPPER_PENTEST_STATE="$STATE"
 
-# ---- 3. campaign home + per-cwd trust preset -------------------------------
-mkdir -p "$ROOT" "$CMD_HOME/.claude"
-printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' > "$CMD_HOME/.claude/settings.json"
+if [[ ! -f "$STORE/project.json" ]]; then
+  "$SAPPER" --store "$STORE" research init --policy "$POLICY" >>"$LOG"
+fi
+if ! "$SAPPER" --store "$STORE" research status >>"$LOG" 2>&1; then
+  "$SAPPER" --store "$STORE" research policy-refresh >>"$LOG" 2>&1 || \
+    log "项目配置需要检查；指挥官继续运行"
+fi
+"$SAPPER" --store "$STORE" research reconcile >>"$LOG"
+
+mkdir -p "$CMD_HOME/.claude"
+ln -sfn ../.sapper "$CMD_HOME/.sapper"
+cp /opt/sapper/AGENTS.md "$CMD_HOME/AGENTS.md"
+cp /opt/sapper/AGENTS.md "$CMD_HOME/CLAUDE.md"
+printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' \
+  > "$CMD_HOME/.claude/settings.json"
 python3 - "$CMD_HOME" <<'PYTRUST'
 import json, os, sys
 path = os.path.expanduser("~/.claude.json")
-try: d = json.load(open(path))
-except Exception: d = {}
-d.setdefault("projects", {})[sys.argv[1]] = {
+try: data = json.load(open(path))
+except Exception: data = {"hasCompletedOnboarding": True}
+data.setdefault("projects", {})[sys.argv[1]] = {
     "hasTrustDialogAccepted": True, "bypassPermissionsModeAccepted": True}
-json.dump(d, open(path, "w"))
+json.dump(data, open(path, "w"))
 PYTRUST
 
-# ---- 4. preflight: platform reachability + GLM smoke -----------------------
-log "platform = $BENCHMARK_BASE_URL"
-log "gateway  = $ANTHROPIC_BASE_URL"
-log "model    = $MODEL (commander architecture, watchdog budget ${TOTAL_MIN}min)"
-case "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-        -H "BENCHMARK_TOKEN: $BENCHMARK_TOKEN" \
-        "$BENCHMARK_BASE_URL/openapi/v1/challenges" || true)" in
-  2*) log "platform reachable" ;;
-  *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
-esac
-
-log "model CLI smoke test…"
-if ! printf 'reply with the single word: ok' \
-     | claude -p --model "$MODEL" >/tmp/smoke.txt 2>/tmp/smoke.err; then
-  log "WARNING: model CLI smoke test failed; continuing (watchdog rotates keys)"
-  sed -n '1,5p' /tmp/smoke.err | sed 's/^/  /'
-else
-  log "model CLI ok: $(head -c 60 /tmp/smoke.txt)"
-fi
-[[ -n "${DEEPSEEK_API_KEY:-}" ]] \
-  && log "ds gateway armed: deepseek-flash via ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/anthropic}" \
-  || log "NOTE: DEEPSEEK_API_KEY unset — --gw ds workers unavailable (glm-only)"
-
-# ---- pane primitives (verbatim from tmux-drive.sh) -------------------------
-pane_text() { tmux capture-pane -pt "$SESSION:$1" 2>/dev/null; }
-
-send_literal() {  # send_literal <window> <text> [enter]
-  tmux send-keys -t "$SESSION:$1" -l -- "$2"
-  sleep 0.5
-  [[ "${3:-enter}" == "enter" ]] && tmux send-keys -t "$SESSION:$1" Enter
-}
-
-accept_dialogs() {  # accept_dialogs <window> <pane> -> 0 if a dialog was dismissed
-  local win="$1" pane="$2"
-  if printf '%s' "$pane" | grep -q 'Enter to confirm'; then
-    tmux send-keys -t "$SESSION:$win" Down; sleep 0.4
-    tmux send-keys -t "$SESSION:$win" Enter; sleep 1.5
-    return 0
+launch_commander() {
+  local q_home q_model command
+  printf -v q_home '%q' "$CMD_HOME"
+  printf -v q_model '%q' "$MODEL"
+  command="cd $q_home && claude --model $q_model --dangerously-skip-permissions 2>&1; echo DRIVE_PANE_EXITED; exec sleep infinity"
+  if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+    tmux new-session -d -s "$SESSION" -n commander "$command"
+  elif ! tmux list-windows -t "$SESSION" -F '#W' | grep -qx commander; then
+    tmux new-window -d -t "$SESSION" -n commander "$command"
   fi
-  return 1
 }
 
-# ---- 5. tmux session: window 0 = 'commander' -------------------------------
-CMDER_CMD="cd '$CMD_HOME' && claude --model '$MODEL' --effort max --dangerously-skip-permissions 2>&1; echo DRIVE_PANE_EXITED; exec sleep infinity"
-if tmux has-session -t "$SESSION" 2>/dev/null; then
-  tmux kill-window -t "$SESSION:commander" 2>/dev/null || true
-  tmux new-window -d -t "$SESSION" -n commander "$CMDER_CMD"
-else
-  tmux new-session -d -s "$SESSION" -n commander "$CMDER_CMD"
-fi
-log "tmux session '$SESSION' up (window 0 = commander, cwd $CMD_HOME)"
+launch_commander
+log "项目=$ENGAGEMENT_ID 账本=$STORE 模式=pentest"
+log "已加载项目配置；项目没有总截止时间"
 
-# ---- 6. wait for the input box, auto-accepting dialogs ---------------------
-waited=0 pane=""
-while (( waited < 75 )); do
-  pane=$(pane_text commander)
-  accept_dialogs commander "$pane" && { waited=$((waited+3)); continue; }
-  printf '%s' "$pane" | grep -q '❯' && break
-  sleep 1; waited=$((waited+1))
+bootstrap="请阅读 $SKILL，继续项目 $ENGAGEMENT_ID 的长期渗透研究。派工前先查看 $STATE，并运行 $SAPPER --store $STORE research status。保持项目运行，直到操作者明确停止。"
+for _ in $(seq 1 75); do
+  pane=$(tmux capture-pane -pt "$SESSION:commander" 2>/dev/null || true)
+  if printf '%s' "$pane" | grep -q '❯'; then
+    tmux send-keys -t "$SESSION:commander" -l -- "$bootstrap"
+    tmux send-keys -t "$SESSION:commander" Enter
+    break
+  fi
+  sleep 1
 done
-printf '%s' "$pane" | grep -q '❯' || log "WARNING: commander input box never appeared (watchdog will retry)"
 
-# ---- 7. bootstrap prompt ---------------------------------------------------
-bootstrap="You are the autonomous field commander of a pentest campaign (TSecBench). Read /opt/sapper/docker/commander/SKILL.md and follow it exactly. First read $ROOT/commander-state.md if it exists — it is your handover from a previous incarnation; if it does not exist, start commanding from scratch. Then run the SKILL.md loop immediately (worker.sh board -> think -> act -> sleep 60-120 -> repeat) until the deadline. Work fully autonomously, never ask questions. Begin now."
-if printf '%s' "$pane" | grep -q '❯'; then
-  send_literal commander "$bootstrap"
-  sleep 3
-  pane=$(pane_text commander)
-  if ! printf '%s' "$pane" | grep -q 'field commander\|esc to interrupt'; then
-    log "bootstrap not confirmed in pane — retrying once"
-    send_literal commander "$bootstrap"
-    sleep 3
-  fi
-  log "commander TUI launched, bootstrap sent"
-fi
-
-# ---- 8. watchdog in the background, drive.log in the foreground ------------
-[[ -x "$WATCHDOG" ]] || die "watchdog missing: $WATCHDOG (image build broken?)"
-touch "$LOG"
+watchdog_pid=""
+tail_pid=""
+cleanup() {
+  [[ -n "$watchdog_pid" ]] && kill "$watchdog_pid" 2>/dev/null || true
+  [[ -n "$tail_pid" ]] && kill "$tail_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 
 start_watchdog() {
-  nohup bash "$WATCHDOG" >>"$LOG" 2>&1 &
-  WATCHDOG_PID=$!
-  log "watchdog started (pid $WATCHDOG_PID)"
+  bash "$WATCHDOG" >>"$LOG" 2>&1 &
+  watchdog_pid=$!
+  log "看门狗已启动，进程号=$watchdog_pid"
 }
 
-END_AT=$(( $(date +%s) + TOTAL_MIN * 60 ))
-printf '%s\n' "$END_AT" > "$ROOT/.deadline"   # single source of truth for the war clock
-MAX_WDG_RESPAWNS=3
-wdg_respawns=0
-
-start_watchdog
+touch "$LOG"
 tail -F -n0 "$LOG" &
-TAIL_PID=$!
-
-# Foreground supervisor: the watchdog is the guardian, this is its safety net.
-# The watchdog itself re-creates the tmux session at startup, so respawning it
-# also covers a vanished session. After the deadline a dead watchdog stays
-# dead — otherwise a respawn would hand itself a fresh full budget and never
-# let the container finish.
+tail_pid=$!
+start_watchdog
+backoff=5
 while true; do
   sleep 15
-  kill -0 "$WATCHDOG_PID" 2>/dev/null && continue
-  if (( $(date +%s) >= END_AT )); then
-    log "watchdog finished at deadline — campaign wrapped, container done"
-    break
+  if kill -0 "$watchdog_pid" 2>/dev/null; then
+    backoff=5
+    continue
   fi
-  if (( wdg_respawns >= MAX_WDG_RESPAWNS )); then
-    log "FATAL: watchdog died $wdg_respawns times before the deadline — giving up"
-    break
-  fi
-  wdg_respawns=$((wdg_respawns+1))
-  log "WATCHDOG: process died unexpectedly — respawning ($wdg_respawns/$MAX_WDG_RESPAWNS)"
+  log "看门狗已退出；${backoff} 秒后重启"
+  sleep "$backoff"
   start_watchdog
+  (( backoff < 300 )) && backoff=$(( backoff * 2 ))
 done
-kill "$TAIL_PID" 2>/dev/null || true

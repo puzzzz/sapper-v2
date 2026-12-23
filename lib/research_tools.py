@@ -1,8 +1,7 @@
-"""Recorded command execution for the existing shell-capable pentest workers.
+"""供现有渗透工作者使用的命令执行与记账入口。
 
-This is a convenience runner for repeatable research. It uses argv directly,
-keeps bounded output in memory, and records every outcome in the case ledger.
-It is not a sandbox and does not restrict what a worker can do with its shell.
+直接使用 argv，限制内存中的输出量，并将每次结果写入用例账本。
+此入口不限制工作者原有的 shell 能力。
 """
 from __future__ import annotations
 
@@ -20,31 +19,31 @@ from research import ResearchError, ResearchStore
 
 def _command_spec(value: dict) -> tuple[list[str], Path | None, int, bool]:
     if not isinstance(value, dict):
-        raise ResearchError("run input must be an object")
+        raise ResearchError("run 输入必须是对象")
     argv = value.get("argv")
     if (not isinstance(argv, list) or not argv or len(argv) > 64 or
             any(not isinstance(arg, str) or not arg or "\x00" in arg or len(arg) > 8192
                 for arg in argv)):
-        raise ResearchError("argv must contain 1..64 non-empty string arguments")
+        raise ResearchError("argv 必须包含 1 至 64 个非空字符串参数")
     timeout = value.get("timeout_seconds", 300)
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 3600:
-        raise ResearchError("timeout_seconds must be an integer 1..3600")
+        raise ResearchError("timeout_seconds 必须是 1 至 3600 的整数")
     cwd = value.get("cwd")
     if cwd is not None:
         if not isinstance(cwd, str) or not Path(cwd).is_dir():
-            raise ResearchError("cwd must be an existing directory")
+            raise ResearchError("cwd 必须是已存在的目录")
         cwd = Path(cwd)
     save_output = value.get("save_output", False)
     if not isinstance(save_output, bool):
-        raise ResearchError("save_output must be a boolean")
+        raise ResearchError("save_output 必须是布尔值")
     if save_output and value.get("redacted_output") is not True:
-        raise ResearchError("save_output requires redacted_output=true")
+        raise ResearchError("save_output 为 true 时必须设置 redacted_output=true")
     redacted_command = value.get("redacted_command")
     if redacted_command is not None and (not isinstance(redacted_command, str) or
                                          not 1 <= len(redacted_command) <= 4096):
-        raise ResearchError("redacted_command must be a short non-empty string")
+        raise ResearchError("redacted_command 必须是非空且较短的字符串")
     if not isinstance(value.get("offline_analysis", False), bool):
-        raise ResearchError("offline_analysis must be a boolean")
+        raise ResearchError("offline_analysis 必须是布尔值")
     return argv, cwd, timeout, save_output
 
 
@@ -107,10 +106,10 @@ def run_command(rs: ResearchStore, value: dict, worker: str) -> dict:
     argv, cwd, timeout, save_output = _command_spec(value)
     case_id = value.get("case_id")
     if not isinstance(case_id, str):
-        raise ResearchError("run input needs case_id")
-    observed = value.get("observed", "command completed; inspect evidence")
+        raise ResearchError("run 输入需要 case_id")
+    observed = value.get("observed", "命令已结束，请检查证据后评定结果")
     if not isinstance(observed, str) or not observed:
-        raise ResearchError("observed must be a non-empty string")
+        raise ResearchError("observed 必须是非空字符串")
     attempt = rs.claim_case(case_id, worker, value.get("retry_reason"),
                             lease_seconds=timeout + 60,
                             offline=value.get("offline_analysis", False))
@@ -134,8 +133,8 @@ def run_command(rs: ResearchStore, value: dict, worker: str) -> dict:
         execution = "completed" if captured["exit_code"] == 0 and not captured["timed_out"] else "tool_error"
         result = {"execution_status": execution, "evidence_refs": refs,
                   "observed": observed if execution == "completed" else None,
-                  "error": ("command timed out" if captured["timed_out"] else
-                            f"exit code {captured['exit_code']}") if execution != "completed" else None}
+                  "error": ("命令执行超时" if captured["timed_out"] else
+                            f"退出码 {captured['exit_code']}") if execution != "completed" else None}
         if execution == "completed":
             result["security_result"] = "inconclusive"
         finished = rs.finish_attempt(attempt["id"], worker, result)
@@ -154,4 +153,4 @@ def run_command(rs: ResearchStore, value: dict, worker: str) -> dict:
                     "execution_status": "tool_error", "error": str(exc), "evidence_refs": []})
         except Exception:
             pass
-        raise ResearchError(f"recorded command failed: {exc}") from exc
+        raise ResearchError(f"命令执行失败，结果已记录：{exc}") from exc
