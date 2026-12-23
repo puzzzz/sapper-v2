@@ -40,7 +40,7 @@ docker run -d --name sapper-pentest \
 | `research diff` | 对照不同身份读取同一合成对象的响应 |
 | `research binary/source/crash` | radare2 静态分析、源码搜索、崩溃样本分组 |
 
-单一 [Dockerfile](docker/Dockerfile) 配置 REA CLI、Ghidra、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。默认构建包含 Ghidra 与 JDK；若只需 REA CLI 和 radare2，可运行 `WITH_GHIDRA=0 docker/build.sh` 构建较小的镜像。两种构建都只有 pentest 流程，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
+单一 [Dockerfile](docker/Dockerfile) 配置 REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
 
 构建文件合并了重复的 apt/pip 安装，移除了比赛平台、旧提示词和大词库。镜像尚未构建，本轮按要求不运行测试或访问真实目标，因此没有实测体积或运行结论。
 

@@ -14,4 +14,4 @@
 
 给 `/work/runs` 挂持久卷；项目账本位于 `/work/runs/<engagement-id>/.sapper`。项目配置文件应位于账本目录之外。若配置时间窗口，到期后进程仍待命，HTTP 单请求接口暂停；工作者的通用 shell 继续存在，由执行者按项目规则管理实际目标动作。
 
-默认镜像配置了 `rea` CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 等工具，并将本项目的 REA 与 pwn-chain 技能放入 Claude 的技能目录。`WITH_GHIDRA=0 docker/build.sh` 可省去 Ghidra/JDK，保留同一 pentest 流程。REA MCP 和 IDA 未配置。当前分支未执行镜像构建，安装状态以构建后镜像为准。
+镜像配置了 `rea` CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 等工具，并将本项目的 REA 与 pwn-chain 技能放入 Claude 的技能目录。构建入口只有完整 pentest 镜像；REA MCP 和 IDA 未配置。当前分支未执行镜像构建，安装状态以构建后镜像为准。

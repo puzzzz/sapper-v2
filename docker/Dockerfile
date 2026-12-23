@@ -2,7 +2,6 @@
 FROM node:24.22.3-bookworm-slim AS node_runtime
 
 FROM kalilinux/kali-rolling:latest
-ARG WITH_GHIDRA=1
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/home/agent/.local/bin:/usr/local/bin:${PATH}" \
@@ -20,20 +19,15 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # 情报收集与原生分析工具在同一次 apt 安装中处理；Ghidra 会带入所需 JDK。
-RUN case "$WITH_GHIDRA" in \
-        1) set -- ghidra ;; \
-        0) set -- ;; \
-        *) echo "WITH_GHIDRA 只能为 0 或 1" >&2; exit 2 ;; \
-    esac \
-    && apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq unzip zip file xxd less vim \
         procps psmisc lsof iproute2 iputils-ping net-tools tcpdump \
         python3 python3-pip libatomic1 \
         tmux ripgrep binutils patchelf cpio \
-        gdb checksec radare2 afl++ qemu-user \
+        gdb checksec radare2 ghidra afl++ qemu-user \
         netcat-traditional socat dnsutils whois openssl \
         nmap masscan whatweb wafw00f nikto gobuster ffuf wfuzz sqlmap nuclei \
-        proxychains4 ruby "$@" \
+        proxychains4 ruby \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip3 install --no-cache-dir --break-system-packages \
