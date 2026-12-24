@@ -11,19 +11,21 @@ from pathlib import Path
 
 
 def pool() -> list[dict]:
+    if bool(os.environ.get("OPENAI_BASE_URL")) != bool(os.environ.get("OPENAI_API_KEY")):
+        raise ValueError("OPENAI_BASE_URL 与 OPENAI_API_KEY 必须同时设置；账户登录时都不设置")
     initial = {
         "gateway": "default",
-        "base_url": os.environ.get("ANTHROPIC_BASE_URL", ""),
-        "token": os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
-        "api_key": os.environ.get("ANTHROPIC_API_KEY", ""),
+        "base_url": os.environ.get("OPENAI_BASE_URL", ""),
+        "token": "",
+        "api_key": os.environ.get("OPENAI_API_KEY", ""),
     }
     items: list[dict] = [initial] if any(initial.get(key) for key in ("base_url", "token", "api_key")) else []
     if os.environ.get("DEEPSEEK_API_KEY"):
         items.append({
             "gateway": "ds",
-            "base_url": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/anthropic"),
+            "base_url": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
             "token": os.environ["DEEPSEEK_API_KEY"],
-            "model": os.environ.get("SAPPER_MODEL_DS") or "deepseek-flash",
+            "model": os.environ.get("SAPPER_MODEL_DS") or "deepseek-chat",
         })
     source = os.environ.get("SAPPER_KEY_POOL_FILE")
     raw = Path(source).read_text(encoding="utf-8") if source else (os.environ.get("SAPPER_KEY_POOL") or "[]")
@@ -70,7 +72,7 @@ def pool() -> list[dict]:
             if item["models"]:
                 duplicate["models"] = {**duplicate.get("models", {}), **item["models"]}
     if not any(item["gateway"] == "default" for item in items):
-        items.insert(0, initial)  # 允许 Claude CLI 使用已登录的本地账户。
+        items.insert(0, initial)  # 允许 CSC 使用已登录的本地账户。
     return items
 
 
@@ -160,14 +162,16 @@ def recover(store: Path, gateway: str, used_index: int) -> str:
 
 def runtime_env(entry: dict) -> dict:
     env = dict(os.environ)
+    env["COSTRICT_SKIP_WEB_FETCH_CONNECTIVITY_CHECK"] = "1"
     if entry.get("base_url"):
-        env["ANTHROPIC_BASE_URL"] = entry["base_url"]
+        for key in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
+            env.pop(key, None)
+        base_url = entry["base_url"].rstrip("/")
+        env["OPENAI_BASE_URL"] = (base_url if base_url.endswith("/v1") else base_url + "/v1") + "/"
     if entry.get("token"):
-        env["ANTHROPIC_AUTH_TOKEN"] = entry["token"]
-        env.pop("ANTHROPIC_API_KEY", None)
+        env["OPENAI_API_KEY"] = entry["token"]
     elif entry.get("api_key"):
-        env["ANTHROPIC_API_KEY"] = entry["api_key"]
-        env.pop("ANTHROPIC_AUTH_TOKEN", None)
+        env["OPENAI_API_KEY"] = entry["api_key"]
     return env
 
 
@@ -190,7 +194,7 @@ def main() -> int:
     if action == "recover":
         directory = Path(sys.argv[2])
         metadata = json.loads((directory / ".pane.json").read_text(encoding="utf-8"))
-        if metadata.get("engine") != "claude":
+        if metadata.get("engine") != "csc":
             print("unsupported")
             return 2
         gateway = metadata.get("gateway", "default")

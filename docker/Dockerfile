@@ -1,4 +1,4 @@
-# 纯渗透研究指挥官镜像：工具集中安装，保留 Claude/Codex 双引擎。
+# 纯渗透研究指挥官镜像：工具集中安装，使用 CSC 指挥官与可选 Codex 工作者。
 FROM node:24.22.3-bookworm-slim AS node_runtime
 
 FROM kalilinux/kali-rolling:latest
@@ -9,8 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SAPPER_ROOT=/work/runs \
     SAPPER_LIB_DIR=/opt/sapper/lib \
     SAPPER_PENTEST_TEMPLATES=/opt/sapper/templates/pentest \
-    REA_GHIDRA_CHECKPOINT_DIR=/work/runs/rea-checkpoints \
-    SAPPER_MODEL=sonnet
+    REA_GHIDRA_CHECKPOINT_DIR=/work/runs/rea-checkpoints
 
 # REA 6.9.0 需要符合版本要求的 Node 24；从官方镜像复制运行时。
 COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
@@ -35,13 +34,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip3 install --no-cache-dir --break-system-packages \
         requests pyjwt "unicorn==2.0.1.post1" pwntools ROPgadget ropper pycryptodome sympy \
     && gem install one_gadget --no-document \
-    && npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code @openai/codex \
+    && npm install -g @costrict/csc @openai/codex \
     && npm install -g rea-agents@6.9.0 \
     && npm cache clean --force
 RUN pip3 install --no-cache-dir --break-system-packages gmpy2 z3-solver \
     || echo '可选的 gmpy2/z3 未安装；其余镜像构建继续'
 
 COPY lib/ /opt/sapper/lib/
+COPY docker/commander/codex-hooks.json /etc/codex/hooks.json
 COPY templates/pentest/ /opt/sapper/templates/pentest/
 COPY kb/ /opt/sapper/kb/
 COPY skill/ /opt/sapper/skill/
@@ -53,11 +53,14 @@ COPY report/ /opt/sapper/report/
 COPY README.md LICENSE AGENTS.md SKILL.md /opt/sapper/
 
 RUN useradd -m -s /bin/bash agent \
-    && mkdir -p /work/runs /home/agent/.local/bin /home/agent/.claude/skills \
+    && mkdir -p /work/runs /home/agent/.local/bin /home/agent/.costrict/skills /home/agent/.codex/skills \
     && ln -s /opt/sapper/lib/sapper.py /home/agent/.local/bin/sapper \
-    && ln -s /opt/sapper/skills/pwn-chain /home/agent/.claude/skills/pwn-chain \
-    && ln -s /opt/sapper/skills/rea /home/agent/.claude/skills/rea \
-    && ln -s /opt/sapper/skill /home/agent/.claude/skills/sapper-setup \
+    && ln -s /opt/sapper/skills/pwn-chain /home/agent/.costrict/skills/pwn-chain \
+    && ln -s /opt/sapper/skills/rea /home/agent/.costrict/skills/rea \
+    && ln -s /opt/sapper/skill /home/agent/.costrict/skills/sapper-setup \
+    && ln -s /opt/sapper/skills/pwn-chain /home/agent/.codex/skills/pwn-chain \
+    && ln -s /opt/sapper/skills/rea /home/agent/.codex/skills/rea \
+    && ln -s /opt/sapper/skill /home/agent/.codex/skills/sapper-setup \
     && chmod +x /opt/sapper/lib/sapper.py \
              /opt/sapper/docker/commander/entrypoint.sh \
              /opt/sapper/docker/commander/worker.sh \

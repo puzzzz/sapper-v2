@@ -70,9 +70,9 @@ PY
 
 cmd_spawn() {
   local asset=${1:-} role=blackbox role_name mission="" tier=soldier tier_name tier_guidance
-  local engine="${SAPPER_ENGINE:-claude}" gateway="${SAPPER_GATEWAY:-default}" gateway_set=0 mode=tui minutes=10 minutes_set=0 auto_loop=0
+  local engine="${SAPPER_ENGINE:-csc}" gateway="${SAPPER_GATEWAY:-default}" gateway_set=0 mode=tui minutes=10 minutes_set=0 auto_loop=0
   local model_override="" selected_model="" pane_name="" arg state n pane dir role_file prompt resume_prompt
-  [[ -n "$asset" ]] || die 1 '用法：worker.sh spawn <资产ID> [--tier scout|soldier|general] [--role <角色>] [--mission "任务"] [-p --minutes N [--auto]] [--engine claude|codex] [--gw <网关>] [--model <模型>] [--name <窗口名>]'
+  [[ -n "$asset" ]] || die 1 '用法：worker.sh spawn <资产ID> [--tier scout|soldier|general] [--role <角色>] [--mission "任务"] [-p --minutes N [--auto]] [--engine csc|codex] [--gw <网关>] [--model <模型>] [--name <窗口名>]'
   shift
   while (( $# )); do
     arg=$1; shift
@@ -82,7 +82,7 @@ cmd_spawn() {
       --role) (( $# )) || die 1 '--role 需要角色代号'; role=$1; shift ;;
       --mission) (( $# )) || die 1 '--mission 需要任务说明'; mission=$1; shift ;;
       --model) (( $# )) || die 1 '--model 需要模型名称'; model_override=$1; shift ;;
-      --engine) (( $# )) || die 1 '--engine 需要 claude 或 codex'; engine=$1; shift ;;
+      --engine) (( $# )) || die 1 '--engine 需要 csc 或 codex'; engine=$1; shift ;;
       --gw) (( $# )) || die 1 '--gw 需要网关名'; gateway=$1; gateway_set=1; shift ;;
       -p|--p|--bounded) mode=bounded ;;
       --auto) auto_loop=1 ;;
@@ -96,7 +96,7 @@ cmd_spawn() {
   [[ "$asset" =~ ^[A-Za-z0-9_.-]+$ ]] || die 1 '资产 ID 格式无效'
   [[ "$role" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die 1 '角色代号无效'
   [[ "$gateway" =~ ^[A-Za-z][A-Za-z0-9_-]{0,31}$ ]] || die 1 '模型网关名称无效'
-  [[ "$engine" == claude || "$engine" == codex ]] || die 1 '引擎必须是 claude 或 codex'
+  [[ "$engine" == csc || "$engine" == codex ]] || die 1 '引擎必须是 csc 或 codex'
   [[ "$minutes" =~ ^[0-9]+$ ]] && (( 10#$minutes >= 1 && 10#$minutes <= 1440 )) \
     || die 1 '--minutes 必须为 1–1440 的整数'
   if [[ "$mode" == tui && $minutes_set -eq 1 ]]; then
@@ -124,6 +124,8 @@ cmd_spawn() {
     *) die 1 '任务层级无效' ;;
   esac
   if [[ "$engine" == codex ]]; then
+    [[ "${SAPPER_ENABLE_CODEX_WORKERS:-0}" == 1 ]] \
+      || die 1 'Codex 派工未开放；操作者须配置并设置 SAPPER_ENABLE_CODEX_WORKERS=1'
     case "$tier" in
       scout) selected_model="${SAPPER_CODEX_MODEL_SCOUT:-${SAPPER_CODEX_MODEL:-}}" ;;
       soldier) selected_model="${SAPPER_CODEX_MODEL_SOLDIER:-${SAPPER_CODEX_MODEL:-}}" ;;
@@ -136,7 +138,7 @@ cmd_spawn() {
   else
     python3 "$ROUTES" check "$gateway" "$tier" "$selected_model" "$model_override" >/dev/null \
       || die 1 "模型网关或模型配置不可用：$gateway"
-    command -v claude >/dev/null || die 1 '找不到 claude CLI'
+    command -v csc >/dev/null || die 1 '找不到 csc CLI'
   fi
   case "$role" in
     recon) role_name=产品情报员 ;;
@@ -168,23 +170,15 @@ cmd_spawn() {
   count=$(windows | grep -c . || true)
   (( count < MAX_WORKERS )) || die 4 "已达到工作者上限：$count/$MAX_WORKERS；先查看并回收已完成任务"
   dir="$ROOT/$ENGAGEMENT_ID-w$n"
-  mkdir -p "$dir/.claude"
+  mkdir -p "$dir/.costrict"
   ln -sfn "../$ENGAGEMENT_ID/.sapper" "$dir/.sapper"
   cp /opt/sapper/AGENTS.md "$dir/AGENTS.md"
-  cp /opt/sapper/AGENTS.md "$dir/CLAUDE.md"
-  printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' \
-    > "$dir/.claude/settings.json"
-  python3 /opt/sapper/lib/project_hooks.py enable "$dir" >/dev/null \
-    || die 1 '无法安装工作者项目级上下文钩子'
-  python3 - "$dir" <<'PYTRUST'
-import json, os, sys
-path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")
-try: data = json.load(open(path, encoding="utf-8"))
-except (OSError, ValueError): data = {"hasCompletedOnboarding": True}
-data.setdefault("projects", {})[sys.argv[1]] = {
-    "hasTrustDialogAccepted": True, "bypassPermissionsModeAccepted": True}
-with open(path, "w", encoding="utf-8") as stream: json.dump(data, stream)
-PYTRUST
+  if [[ "$engine" == csc ]]; then
+    printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true,"skipWebFetchPreflight":true}' \
+      > "$dir/.costrict/settings.json"
+    python3 /opt/sapper/lib/project_hooks.py enable "$dir" >/dev/null \
+      || die 1 '无法安装工作者项目级上下文钩子'
+  fi
   printf '%s\n' "$mission" > "$dir/.mission.txt"
   printf '%s\n' "$role" > "$dir/.role"
   printf '%s\n' "$tier" > "$dir/.tier"

@@ -2,6 +2,7 @@
 .sapper
 **/.sapper
 translation
+model.env
 tests
 dist
 **/__pycache__

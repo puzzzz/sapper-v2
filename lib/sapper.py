@@ -524,7 +524,7 @@ def cmd_setup(args) -> int:
 
     project_dir = Path.cwd()
     store = Store(Path(args.store))
-    settings = project_dir / ".claude" / "settings.json"
+    settings = project_dir / ".costrict" / "settings.json"
     try:
         read_settings(settings)
         policy_path = Path(args.policy).resolve()
@@ -999,7 +999,7 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch_parser.add_argument("target", help="reason、brainstorm、blindspot、verify 或工作单 ID")
     dispatch_parser.add_argument("--intent", help="verify 时指定工作单 ID")
     dispatch_parser.add_argument("--asset", help="限定本轮资产")
-    dispatch_parser.add_argument("--engine", choices=["claude", "codex"], default="claude")
+    dispatch_parser.add_argument("--engine", choices=["csc", "codex"], default="csc")
     dispatch_parser.add_argument("--model", default="")
     dispatch_parser.add_argument("--codex-provider", default="", help="Codex 已配置的 model_provider 名称")
     dispatch_parser.add_argument("--timeout", type=int, default=600)
@@ -1033,7 +1033,7 @@ def build_parser() -> argparse.ArgumentParser:
     auto_parser.add_argument("--minutes", type=int, default=15)
     auto_parser.add_argument("--max-cycles", type=int, default=6)
     auto_parser.add_argument("--max-intents-per-cycle", type=int, default=2)
-    auto_parser.add_argument("--engine", choices=["claude", "codex"], default="claude")
+    auto_parser.add_argument("--engine", choices=["csc", "codex"], default="csc")
     auto_parser.add_argument("--model", default="")
     auto_parser.add_argument("--codex-provider", default="", help="Codex 已配置的 model_provider 名称")
     auto_parser.add_argument("--timeout", type=int, default=600)

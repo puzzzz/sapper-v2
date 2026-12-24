@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Thread
 
 
 class AgentError(Exception):
@@ -91,14 +92,43 @@ def _balanced_json(value: str) -> dict:
     raise AgentError("模型没有返回可解析的 JSON 对象")
 
 
+def _prefilled_pipe(value: str) -> int:
+    """在启动 CSC 前把完整任务放进标准输入，避免其短暂的读取时序窗口。"""
+    read_fd, write_fd = os.pipe()
+    data = value.encode("utf-8")
+
+    def write() -> None:
+        position = 0
+        try:
+            while position < len(data):
+                position += os.write(write_fd, data[position:])
+        except BrokenPipeError:
+            pass
+        finally:
+            os.close(write_fd)
+
+    Thread(target=write, daemon=True).start()
+    return read_fd
+
+
 def _invoke(prompt: str, engine: str, model: str, timeout: int, codex_provider: str = "") -> dict:
     if timeout < 1:
         raise AgentError("模型调用时间不足")
-    if engine == "claude":
-        argv = ["claude", "-p", "--output-format", "json", "--dangerously-skip-permissions",
+    env = dict(os.environ)
+    if engine == "csc":
+        argv = ["csc", "-p", "--output-format", "json", "--dangerously-skip-permissions",
                 "--append-system-prompt", COMMON]
+        if env.get("OPENAI_BASE_URL"):
+            for key in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
+                env.pop(key, None)
+            base_url = env["OPENAI_BASE_URL"].rstrip("/")
+            env["OPENAI_BASE_URL"] = (base_url if base_url.endswith("/v1") else base_url + "/v1") + "/"
+            argv.extend(["--settings", json.dumps({"modelType": "openai", "skipWebFetchPreflight": True})])
+        env["COSTRICT_SKIP_WEB_FETCH_CONNECTIVITY_CHECK"] = "1"
         if model:
+            env["OPENAI_MODEL"] = model
             argv.extend(["--model", model])
+        argv.append("请执行标准输入中的完整任务，并只返回要求的 JSON。")
     elif engine == "codex":
         argv = ["codex", "exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
         if codex_provider:
@@ -107,15 +137,19 @@ def _invoke(prompt: str, engine: str, model: str, timeout: int, codex_provider: 
             argv.extend(["-c", f"model_provider={codex_provider}"])
         if model:
             argv.extend(["--model", model])
-        argv.append(prompt)
+        argv.append("-")
     else:
-        raise AgentError("引擎必须是 claude 或 codex")
+        raise AgentError("引擎必须是 csc 或 codex")
+    input_fd = _prefilled_pipe(prompt) if engine == "csc" else None
     try:
-        process = subprocess.Popen(argv, stdin=subprocess.PIPE if engine == "claude" else subprocess.DEVNULL,
+        process = subprocess.Popen(argv, stdin=input_fd if input_fd is not None else subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                   start_new_session=True)
+                                   start_new_session=True, env=env)
     except OSError as exc:
         raise AgentError(f"无法启动 {engine} CLI：{exc}") from exc
+    finally:
+        if input_fd is not None:
+            os.close(input_fd)
     marker = Path.cwd() / ".active-dispatch-pgid"
     try:
         marker.write_text(str(process.pid), encoding="ascii")
@@ -128,7 +162,7 @@ def _invoke(prompt: str, engine: str, model: str, timeout: int, codex_provider: 
         raise AgentError(f"无法保存模型进程状态：{exc}") from exc
     try:
         try:
-            stdout, stderr = process.communicate(input=prompt if engine == "claude" else None, timeout=timeout)
+            stdout, stderr = process.communicate(input=prompt if engine == "codex" else None, timeout=timeout)
         except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
@@ -141,9 +175,9 @@ def _invoke(prompt: str, engine: str, model: str, timeout: int, codex_provider: 
     if process.returncode != 0:
         raise AgentError(f"{engine} 退出码 {process.returncode}：{stderr[-500:]}")
     payload = _balanced_json(stdout)
-    if engine == "claude":
+    if engine == "csc":
         if payload.get("is_error"):
-            raise AgentError(f"Claude 返回错误：{str(payload.get('result', ''))[:300]}")
+            raise AgentError(f"CSC 返回错误：{str(payload.get('result', ''))[:300]}")
         if isinstance(payload.get("result"), str):
             return _balanced_json(payload["result"])
     return payload
@@ -261,7 +295,8 @@ def dispatch(store, args, *, timeout: int | None = None) -> dict:
     asset = getattr(args, "asset", None)
     _asset_allowed(store, asset)
     worker = args.worker or f"agent-{os.getpid()}"
-    model = args.model or (os.environ.get("SAPPER_MODEL", "") if args.engine == "claude" else "")
+    model = args.model or (os.environ.get("SAPPER_MODEL", "") if args.engine == "csc"
+                           else os.environ.get("SAPPER_CODEX_MODEL", ""))
     codex_provider = getattr(args, "codex_provider", "")
     if action in ("reason", "brainstorm", "blindspot"):
         prompt = _prompt(action, store, args)

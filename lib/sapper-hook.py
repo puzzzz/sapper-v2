@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""向 Claude Code 的项目会话注入简短、明确标为不可信的研究历史。"""
+"""向 CSC 与 Codex 的项目会话注入简短、明确标为不可信的研究历史。"""
 from __future__ import annotations
 
 import json

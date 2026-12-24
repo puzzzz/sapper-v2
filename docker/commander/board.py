@@ -96,7 +96,7 @@ def collect_workers(root: Path, engagement: str, session: str) -> list[dict]:
                 "tier": metadata.get("tier", read_text(directory / ".tier", "未知")),
                 "role": metadata.get("role", read_text(directory / ".role", "未知")),
                 "mode": mode,
-                "engine": metadata.get("engine", read_text(directory / ".engine", "claude")),
+                "engine": metadata.get("engine", read_text(directory / ".engine", "csc")),
                 "model": read_text(directory / ".active-model", read_text(directory / ".model", "配置默认")),
                 "gateway": metadata.get("gateway", read_text(directory / ".gateway", "default")),
                 "exit_status": last_exit.get("status"),

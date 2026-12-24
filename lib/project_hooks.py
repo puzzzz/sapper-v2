@@ -1,4 +1,4 @@
-"""仅在当前 pentest 项目中增删 Claude Code 上下文钩子。"""
+"""仅在当前 pentest 项目中增删 CSC 上下文钩子。"""
 from __future__ import annotations
 
 import json
@@ -27,10 +27,10 @@ def read_settings(path: Path) -> dict:
         return {}
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
-        raise ValueError("Claude 项目设置必须是 JSON 对象")
+        raise ValueError("CSC 项目设置必须是 JSON 对象")
     hooks = value.get("hooks", {})
     if not isinstance(hooks, dict):
-        raise ValueError("Claude 项目设置的 hooks 必须是对象")
+        raise ValueError("CSC 项目设置的 hooks 必须是对象")
     for event in EVENTS:
         groups = hooks.get(event, [])
         if not isinstance(groups, list) or any(
@@ -38,7 +38,7 @@ def read_settings(path: Path) -> dict:
             or any(not isinstance(hook, dict) for hook in group.get("hooks", []))
             for group in groups
         ):
-            raise ValueError(f"Claude 项目设置的 hooks.{event} 格式无效")
+            raise ValueError(f"CSC 项目设置的 hooks.{event} 格式无效")
     return value
 
 
@@ -57,12 +57,10 @@ def _write(path: Path, value: dict) -> None:
             os.unlink(name)
 
 
-def update(project: Path, enabled: bool, hook_script: Path | None = None) -> bool:
-    path = project / ".claude" / "settings.json"
+def _update_path(path: Path, enabled: bool, script: Path) -> bool:
     data = read_settings(path)
     before = json.dumps(data, ensure_ascii=False, sort_keys=True)
     hooks = data.setdefault("hooks", {})
-    script = hook_script or Path(__file__).with_name("sapper-hook.py")
     for event, action in EVENTS.items():
         groups = hooks.setdefault(event, [])
         kept = []
@@ -83,6 +81,18 @@ def update(project: Path, enabled: bool, hook_script: Path | None = None) -> boo
     changed = json.dumps(data, ensure_ascii=False, sort_keys=True) != before
     if changed:
         _write(path, data)
+    return changed
+
+
+def update(project: Path, enabled: bool, hook_script: Path | None = None) -> bool:
+    script = hook_script or Path(__file__).with_name("sapper-hook.py")
+    changed = _update_path(project / ".costrict" / "settings.json", enabled, script)
+    legacy = project / ".claude" / "settings.json"
+    if legacy.exists():
+        try:
+            changed = _update_path(legacy, False, script) or changed
+        except ValueError:
+            pass  # 损坏的旧设置不应阻断 CSC 项目钩子。
     return changed
 
 

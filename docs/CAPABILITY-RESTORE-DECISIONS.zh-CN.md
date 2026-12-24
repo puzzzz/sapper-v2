@@ -6,10 +6,10 @@
 
 | 机制 | 当前做法 | 决策理由与边界 |
 | --- | --- | --- |
-| 难度分层、动态角色、双引擎 | 保留 `scout/soldier/general`、七个中文专业角色和 `--role <新代号> --mission`；模型仍可按层级选择，Claude/Codex 均可派工作者 | 难度决定投入，专业角色决定职责；复杂路径仍可派将军并衍生临时角色。没有固定“士兵数量”或封闭角色列表。 |
+| 难度分层、动态角色、双引擎 | 保留 `scout/soldier/general`、七个中文专业角色和 `--role <新代号> --mission`；模型仍可按层级选择，CSC/Codex 均可派工作者 | 难度决定投入，专业角色决定职责；复杂路径仍可派将军并衍生临时角色。没有固定“士兵数量”或封闭角色列表。 |
 | 指挥官、tmux、JSON 图 | 继续由指挥官派工、看板和看门狗保活；事实、工作单、提示和测试账本保存在原目录 | 保持原底座和长任务的恢复方式。自动循环只是工作者的一种可选任务，不接管指挥官。 |
 | 自动规划与图闭环 | 恢复 `sapper dispatch reason/工作单ID/verify/brainstorm/blindspot`、`brainstorm-pick` 和 `sapper auto`；`worker.sh spawn ... -p --auto` 可显式选有界循环 | 补回“规划 → 执行 → 图验证 → 交接”；普通 `-p` 仍是原来的一次性限时任务。循环限定一个资产和时长，同一轮不重复领取同一工作单；项目本身继续待命。图验证由模型核阅工作单结果和引用，不强制不同工作者，也不替代 `research candidate/review` 的独立漏洞复核。 |
-| 长期记忆 | 恢复 `recall`、`doc` 编辑、项目级 Claude SessionStart/UserPromptSubmit 钩子和可选只读 `validate`；损坏图节点跳过并报警 | 跨上下文时能自动看到摘要并按需取回细节。钩子只在启用的 Claude 项目目录生效；Codex 工作者依赖中文 `AGENTS.md`、任务文件及主动查询，当前没有同等的逐轮注入。`validate` 不设为派工门槛。 |
+| 长期记忆 | 恢复 `recall`、`doc` 编辑、项目级 CSC SessionStart/UserPromptSubmit 钩子和可选只读 `validate`；损坏图节点跳过并报警 | 跨上下文时能自动看到摘要并按需取回细节。CSC 钩子在启用的项目目录生效；镜像为可选 Codex 工作者配置系统级逐轮钩子，两者均读取中文 `AGENTS.md`、任务文件并可主动查询。`validate` 不设为派工门槛。 |
 | 协作记录与图视图 | 原 `msg/peek/hint/signal` 保留，直接 `msg` 追加到项目 `ai-channel.jsonl`；恢复只读 HTML `view` | 同一 tmux 会话的实时沟通和历史回看有落点；视图只读取账本，页面内容转义后显示，本机服务只绑定回环地址。消息可能含目标数据，使用前应脱敏。 |
 | 离线参考与工具 | 恢复 `kb search/show/list/add/import`，提供 18 条重写的中文渗透研究方法；Dockerfile 补数据库、SMB、LDAP、Hydra、SecLists、binwalk、exiftool 等工具 | 方法条目是待核查参考，不能当作当前目标的漏洞证据。镜像尚未构建，软件包是否都能安装及镜像体积尚无实测结论。 |
 | 测试记账与权限判断 | 保留新增的用例指纹、逐次尝试、阴性与中断、威胁模型、候选和独立复核 | 这是相对比赛版的能力增强；登录前／登录后／仅本地和 L1–L4 的定义继续以报告口径为准。 |

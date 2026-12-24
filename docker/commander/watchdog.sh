@@ -19,15 +19,14 @@ log() { printf '[pentest-watch] %s\n' "$*"; }
 exists() { tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx -- "$1"; }
 pane_text() { tmux capture-pane -pt "$SESSION:$1" 2>/dev/null || true; }
 
-accept_claude_trust_dialog() {
+accept_csc_trust_dialog() {
   local pane=$1 output=$2
-  # 只处理 Claude CLI 的已知工作目录信任对话框，不触碰其他交互内容。
   [[ "$output" == *"Yes, I accept"* && "$output" == *"No, exit"* ]] || return 1
   if printf '%s\n' "$output" | grep -Eq '❯[^[:cntrl:]]*No, exit'; then
     tmux send-keys -t "$SESSION:$pane" Down || return 1
   fi
   tmux send-keys -t "$SESSION:$pane" Enter || return 1
-  log "$pane: 已确认 Claude 工作目录信任对话框"
+  log "$pane: 已确认 CSC 工作目录信任对话框"
 }
 
 launch_commander() {
@@ -78,7 +77,7 @@ recover_worker() {
 
 maybe_rotate() {
   local pane=$1 dir=$2 output result
-  [[ "$(cat "$dir/.engine" 2>/dev/null)" == claude ]] || return 1
+  [[ "$(cat "$dir/.engine" 2>/dev/null)" == csc ]] || return 1
   [[ -f "$dir/.last-exit.json" ]] || return 1
   if python3 - "$dir/.last-exit.json" <<'PY'
 import json, sys
@@ -111,7 +110,7 @@ maybe_reset_resume() {
   local pane=$1 dir=$2 output
   output=$(tmux capture-pane -pt "$SESSION:$pane" -S -60 2>/dev/null || true)
   if printf '%s\n' "$output" | grep -Eiq '(session|conversation).{0,60}(not found|does not exist)|no (previous|saved) (session|conversation)'; then
-    rm -f "$dir/.session-started"
+    rm -f "$dir/.csc-session-started" "$dir/.codex-session-started"
     log "$pane: 原 CLI 会话记录不可用，下次从持久交接与账本重新进入"
   fi
 }
@@ -137,7 +136,7 @@ while true; do
     maybe_rotate commander "$CMD_HOME" || true
     launch_commander || true
   else
-    accept_claude_trust_dialog commander "$(pane_text commander)" || true
+    accept_csc_trust_dialog commander "$(pane_text commander)" || true
   fi
 
   if [[ -d "$REGISTRY" ]] && tmux has-session -t "$SESSION" 2>/dev/null; then
@@ -166,8 +165,8 @@ while true; do
         else
           recover_worker "$name" "$dir" '进程退出' || true
         fi
-      elif [[ "$(cat "$dir/.engine" 2>/dev/null || true)" == claude ]]; then
-        accept_claude_trust_dialog "$(basename "$record")" "$pane" || true
+      elif [[ "$(cat "$dir/.engine" 2>/dev/null || true)" == csc ]]; then
+        accept_csc_trust_dialog "$(basename "$record")" "$pane" || true
       fi
     done
   fi

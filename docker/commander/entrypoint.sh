@@ -18,11 +18,14 @@ mkdir -p "$ROOT"
 mkdir -p "${REA_GHIDRA_CHECKPOINT_DIR:-$ROOT/rea-checkpoints}"
 [[ -f "$POLICY" ]] || { log "项目配置文件不存在：$POLICY"; exit 1; }
 [[ -f "$SKILL" ]] || { log "指挥官提示词不存在：$SKILL"; exit 1; }
+if [[ -n "${OPENAI_BASE_URL:-}" && -z "${SAPPER_MODEL:-}" ]]; then
+  log '使用 OPENAI_BASE_URL 时须设置网关识别的 SAPPER_MODEL 模型 ID'
+  exit 1
+fi
 command -v "$SAPPER" >/dev/null || { log "找不到 sapper 命令：$SAPPER"; exit 1; }
-command -v claude >/dev/null || { log "找不到 claude 命令"; exit 1; }
+command -v csc >/dev/null || { log "找不到 csc 命令"; exit 1; }
 command -v tmux >/dev/null || { log "找不到 tmux 命令"; exit 1; }
-export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 \
-       DISABLE_ERROR_REPORTING=1 DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
+export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_AUTOUPDATER=1 IS_SANDBOX=1
 
 ENGAGEMENT_ID=$(PYTHONPATH="$LIB_DIR" python3 - "$POLICY" <<'PY'
 import json, re, sys
@@ -38,7 +41,7 @@ STORE="$ROOT/$ENGAGEMENT_ID/.sapper"
 CMD_HOME="$ROOT/$ENGAGEMENT_ID/commander-home"
 STATE="$ROOT/$ENGAGEMENT_ID/commander-state.md"
 CLI_STATE="$ROOT/$ENGAGEMENT_ID/cli-state"
-export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$CLI_STATE/claude}"
+export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$CLI_STATE/csc}"
 export CODEX_HOME="${CODEX_HOME:-$CLI_STATE/codex}"
 mkdir -p "$CLAUDE_CONFIG_DIR/skills" "$CODEX_HOME/skills"
 for skill_name in pwn-chain rea sapper-setup; do
@@ -53,6 +56,8 @@ for skill_name in pwn-chain rea sapper-setup; do
 done
 export SAPPER_ROOT="$ROOT" SAPPER_PENTEST_STORE="$STORE"
 export SAPPER_POLICY_PATH="$POLICY" SAPPER_PENTEST_SKILL="$SKILL" SAPPER_PENTEST_STATE="$STATE"
+PYTHONPATH="$LIB_DIR" python3 /opt/sapper/docker/commander/migrate_csc.py "$ROOT/$ENGAGEMENT_ID/worker-panes" \
+  || log '旧工作者会话迁移未完成；请查看日志并人工核对'
 python3 "${SAPPER_MODEL_ROUTES:-/opt/sapper/docker/commander/model_routes.py}" check "${SAPPER_GATEWAY:-default}" commander "$MODEL" "" \
   || { log '指挥官模型网关配置不可用'; exit 1; }
 
@@ -69,30 +74,22 @@ if [[ ! -f "$STATE" ]]; then
     "$ENGAGEMENT_ID" > "$STATE"
 fi
 
-mkdir -p "$CMD_HOME/.claude"
+mkdir -p "$CMD_HOME/.costrict"
 ln -sfn ../.sapper "$CMD_HOME/.sapper"
 cp /opt/sapper/AGENTS.md "$CMD_HOME/AGENTS.md"
-cp /opt/sapper/AGENTS.md "$CMD_HOME/CLAUDE.md"
-printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' \
-  > "$CMD_HOME/.claude/settings.json"
+if [[ ! -f "$CMD_HOME/.costrict/settings.json" ]]; then
+  printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true,"skipWebFetchPreflight":true}' \
+    > "$CMD_HOME/.costrict/settings.json"
+fi
 python3 "$LIB_DIR/project_hooks.py" enable "$CMD_HOME" >/dev/null \
   || { log '无法安装指挥官项目级上下文钩子'; exit 1; }
-python3 - "$CMD_HOME" <<'PYTRUST'
-import json, os, sys
-path = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json") if os.environ.get("CLAUDE_CONFIG_DIR") else os.path.expanduser("~/.claude.json")
-try: data = json.load(open(path))
-except Exception: data = {"hasCompletedOnboarding": True}
-data.setdefault("projects", {})[sys.argv[1]] = {
-    "hasTrustDialogAccepted": True, "bypassPermissionsModeAccepted": True}
-with open(path, "w", encoding="utf-8") as stream: json.dump(data, stream)
-PYTRUST
 
 python3 - "$CMD_HOME" "$STORE" "$SKILL" "$STATE" "$MODEL" <<'PYMETA'
 import json, os, sys
 from pathlib import Path
 directory, store, skill, state, model = sys.argv[1:]
 metadata = {
-    "store": store, "pane": "commander", "mode": "tui", "engine": "claude",
+    "store": store, "pane": "commander", "mode": "tui", "engine": "csc",
     "gateway": os.environ.get("SAPPER_GATEWAY", "default"), "tier": "commander",
     "role": "commander", "model": model, "model_override": "", "minutes": "0",
     "session_name": Path(directory).parent.name + "-commander",
@@ -104,7 +101,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as stream:
     json.dump(metadata, stream, ensure_ascii=False)
     stream.write("\n")
 PYMETA
-printf '%s\n' claude > "$CMD_HOME/.engine"
+printf '%s\n' csc > "$CMD_HOME/.engine"
 printf '%s\n' tui > "$CMD_HOME/.mode"
 printf '%s\n' "${SAPPER_GATEWAY:-default}" > "$CMD_HOME/.gateway"
 printf '%s\n' "$MODEL" > "$CMD_HOME/.model"

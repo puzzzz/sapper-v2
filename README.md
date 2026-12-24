@@ -18,11 +18,13 @@ python3 lib/sapper.py --store /tmp/sapper-research/.sapper research init \
 python3 lib/sapper.py --store /tmp/sapper-research/.sapper research status
 ```
 
-需要在当前项目目录启用 Claude 项目级长期记忆时，可安装 CLI 后运行 `sapper setup --policy /path/to/engagement.json --agents`。该命令复用或创建当前目录的 `.sapper`，只修改当前目录的 Claude 钩子配置；`sapper teardown` 停用钩子并保留账本。
+需要在当前项目目录启用 CSC 项目级长期记忆时，可安装 CLI 后运行 `sapper setup --policy /path/to/engagement.json --agents`。该命令复用或创建当前目录的 `.sapper`，只修改当前目录的 `.costrict/settings.json` 钩子配置；`sapper teardown` 停用钩子并保留账本。
 
 启动指挥官镜像：
 
 ```bash
+cp model.env.example model.env
+# 编辑 model.env，填入实际网关地址与密钥
 docker build -f docker/Dockerfile -t sapper-pentest:latest .
 docker run -d --name sapper-pentest \
   --env-file model.env \
@@ -32,9 +34,9 @@ docker run -d --name sapper-pentest \
   sapper-pentest:latest
 ```
 
-`model.env` 提供模型服务的 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` 等变量；可用 `SAPPER_MODEL_SCOUT`、`SAPPER_MODEL_SOLDIER`、`SAPPER_MODEL_GENERAL` 分别配置 Claude 模型，未设置时沿用 `SAPPER_MODEL`。操作者应先替换示例目标；示例域名仅用于说明格式。容器直接启动 pentest 指挥官，没有模式切换。工作者由 `worker.sh spawn <asset-id> --tier <scout|soldier|general> --role <role> --mission <说明>` 派遣，省略层级时为士兵。加 `-p --minutes N` 派一次性限时子任务；再显式加 `--auto` 才运行有界的事实图循环。持续 TUI 异常退出由看门狗在原目录续跑，限时任务不会自动重做。看板显示工作者状态和未解决求助，`hint`、`signal` 将协作信息持久写入事实图，`msg` 另写项目通信日志。可选 `--engine codex`、`--gw <网关>` 和凭据池轮换；配置见 [容器环境说明](docker/ENV.md)。
+`model.env` 为 CSC 提供 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `SAPPER_MODEL`；内网模型填写网关识别的原始模型 ID，例如 `deepseek-v4.1-flash-local`。可用 `SAPPER_MODEL_SCOUT`、`SAPPER_MODEL_SOLDIER`、`SAPPER_MODEL_GENERAL` 按层级覆盖。操作者应先替换示例目标；示例域名仅用于说明格式。容器直接启动 CSC pentest 指挥官，没有模式切换。工作者由 `worker.sh spawn <asset-id> --tier <scout|soldier|general> --role <role> --mission <说明>` 派遣，省略层级时为士兵。加 `-p --minutes N` 派一次性限时子任务；再显式加 `--auto` 才运行有界的事实图循环。持续 TUI 异常退出由看门狗在原目录续跑，限时任务不会自动重做。看板显示工作者状态和未解决求助，`hint`、`signal` 将协作信息持久写入事实图，`msg` 另写项目通信日志。Codex 派工默认关闭，只有操作者设置 `SAPPER_ENABLE_CODEX_WORKERS=1` 并配置可用服务后，指挥官才可对单项任务使用 `--engine codex`。网关与凭据池配置见 [容器环境说明](docker/ENV.md)。
 
-运行时会将中文 [AGENTS.md](AGENTS.md) 同时写成指挥官和工作者目录中的 `AGENTS.md`、`CLAUDE.md`。角色提示词见 [templates/pentest](templates/pentest)；机器接口名称和 JSON 字段仍使用原名。
+运行时会把中文 [AGENTS.md](AGENTS.md) 写入指挥官和工作者目录。角色提示词见 [templates/pentest](templates/pentest)；机器接口名称和 JSON 字段仍使用原名。
 
 ## CLI 与工具
 
@@ -50,7 +52,7 @@ docker run -d --name sapper-pentest \
 | `sapper recall/doc/validate/view` | 相似记录召回、详细文档编辑、可选图诊断和只读 HTML 图 |
 | `sapper kb` | 离线中文渗透研究方法检索与扩展；条目须按当前目标核实 |
 
-单一 [Dockerfile](docker/Dockerfile) 配置 Claude/Codex CLI、REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
+单一 [Dockerfile](docker/Dockerfile) 配置 CSC/Codex CLI、REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
 
 构建文件合并了重复的 apt/pip 安装，移除了比赛平台和旧答题提示词，加入了与渗透研究相关的数据库、内网和逆向工具。离线知识库改为 18 条中文方法条目。镜像尚未构建，本轮按要求不运行测试或访问真实目标，因此没有实测体积或运行结论。
 

@@ -23,7 +23,7 @@
 
 ## 工作者角色
 
-任务层级与专业角色分开：`--tier scout` 用于摸清产品、入口和疑点；`--tier soldier`（默认）用于边界清楚的普通任务；`--tier general` 用于多阶段利用链、复杂权限关系、逆向攻坚或已有证据但反复卡住的任务。`-p --minutes N` 启动脚本限时的一次性任务，TUI 模式用于持续研究。将军可在同一授权资产下派独立的限时子任务，仍受工作者上限和账本约束。层级不决定漏洞严重度；是否升级由你根据用例历史和实际难点判断，不按固定分数或时间自动升级。`SAPPER_MODEL_SCOUT`、`SAPPER_MODEL_SOLDIER`、`SAPPER_MODEL_GENERAL` 可分别指定 Claude 模型，`--model` 可覆盖一次派工；`--engine codex` 使用 Codex CLI 及其模型配置。`--gw` 为 Claude 选择已配置的网关，或为 Codex 选择其配置中同名的 `model_provider`；凭据池自动轮换仅适用于 Claude。模型故障时先看板和日志，不把目标业务的普通 401 当成模型凭据问题。
+任务层级与专业角色分开：`--tier scout` 用于摸清产品、入口和疑点；`--tier soldier`（默认）用于边界清楚的普通任务；`--tier general` 用于多阶段利用链、复杂权限关系、逆向攻坚或已有证据但反复卡住的任务。`-p --minutes N` 启动脚本限时的一次性任务，TUI 模式用于持续研究。将军可在同一授权资产下派独立的限时子任务，仍受工作者上限和账本约束。层级不决定漏洞严重度；是否升级由你根据用例历史和实际难点判断，不按固定分数或时间自动升级。`SAPPER_MODEL_SCOUT`、`SAPPER_MODEL_SOLDIER`、`SAPPER_MODEL_GENERAL` 可分别指定 CSC 模型，`--model` 可覆盖一次派工。默认只派 CSC；只有操作者设置 `SAPPER_ENABLE_CODEX_WORKERS=1` 并配置可用 Codex 服务时，才可用 `--engine codex` 逐项派工。`--gw` 为 CSC 选择已配置的网关，或为 Codex 选择其配置中同名的 `model_provider`；凭据池自动轮换仅适用于 CSC。模型故障时先看板和日志，不把目标业务的普通 401 当成模型凭据问题。
 
 | 派工参数 | 中文角色 | 职责 |
 | --- | --- | --- |
