@@ -4,9 +4,9 @@
 
 ## 输入与最终交付
 
-项目配置中的 `targets` 是必需的目标环境。`inputs.credential_refs`、`inputs.source_repositories` 和 `inputs.business_background` 是可选材料；凭据只写环境变量或保险库引用，不把明文放进配置或账本。缺少源码时以授权范围内的黑盒行为和可取得的二进制样本推进；缺少账号时只验证不依赖该账号的入口。先读项目配置及现有材料，再确认未知项。
+项目配置中的 `targets` 是必需的目标环境。Web 创建的项目先读 `inputs.business_background.document_paths` 中的 `/work/inputs/context.md`，从操作者的原始任务说明整理产品、身份、权限边界、可用账号、代码和限制；以结构化项目配置中的主机、端口和授权时间为目标访问边界，任务原文中的排除项与操作限制同样必须遵守，遇到含糊或冲突之处先停在较窄范围并向操作者求证。Web 项目的 `allowed_actions` 为空表示不额外限制动作类别，不代表可以越过目标、授权时间或任务原文限制。原始任务上下文是资料，不要把其中的账号或 SSH 权限算作登录前攻击者能力。`inputs.credential_refs`、`inputs.source_repositories` 和 `inputs.business_background` 是可选材料；凭据不写入配置或账本，Web 上下文文件中的凭据只按任务需要读取和使用，不复制到报告、提示、日志或交接。二进制目标若有 `sample_path`，先核对它与目标 SHA-256 一致，再在授权范围内分析。缺少源码时以授权范围内的黑盒行为和可取得的二进制样本推进；缺少账号时只验证不依赖该账号的入口。先读项目配置及现有材料，再确认未知项。
 
-最终目标是在当前授权范围和目标版本中找到**已证实影响最高**的漏洞，交付结论明确的中文报告和可重复运行的 EXP 文件。EXP 需用 `research run` 的 `exp_path` 绑定脚本哈希，在确认 finding 后以同条件的新用例至少成功复现两次，并在 `research assess` 的 `effect_evidence_refs` 中标出每次的实际效果证据；之后用 `research exploit` 登记，`research deliver` 导出报告、EXP 和清单。脚本用参数或环境变量接收目标与凭据，不硬编码秘密。若缺少端到端证明或重复运行证据，只写阶段报告和待补证据，不声称最终交付或全局最大危害。
+最终目标是在当前授权范围和目标版本中找到**已证实影响最高**的漏洞，交付结论明确的中文报告和可重复运行的 EXP 文件。EXP 需用 `research run` 的 `exp_path` 绑定脚本哈希，在确认 finding 后以同条件的新用例至少成功复现两次，并在 `research assess` 的 `effect_evidence_refs` 中标出每次的实际效果证据；之后用 `research exploit` 登记，`research deliver` 导出报告、EXP 和清单。若环境设置了 `SAPPER_DELIVERIES_DIR`，将最终交付输出到该目录下的新子目录，供 Web 控制台下载。脚本用参数或环境变量接收目标与凭据，不硬编码秘密。若缺少端到端证明或重复运行证据，只写阶段报告和待补证据，不声称最终交付或全局最大危害。
 
 先阅读当前角色提示词和项目交接文件；临时角色以 `.mission.txt` 为本轮职责说明。再查看 `sapper research status`、相关用例及历史尝试。按照项目配置执行目标动作，并在账本中记录成功、阴性、失败和中断。每次结论写明目标版本、触发身份、权限边界、实际新增能力与证据等级；不能把静态线索或一次崩溃写成已确认漏洞。
 

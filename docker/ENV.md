@@ -42,4 +42,4 @@
 
 Codex 工作者需要操作者先配置可用的服务商，并设置 `SAPPER_ENABLE_CODEX_WORKERS=1`。单次派工用 `--engine codex`，`--gw <名称>` 引用 `$CODEX_HOME/config.toml` 中同名的 `model_provider`。Codex 自定义网关需要 Responses API；仅有 Chat Completions 的网关不能直接用于这条路径。Codex 的 `-p --auto` 会透传服务商设置，单独图命令可用 `sapper dispatch reason --asset <资产ID> --engine codex --codex-provider <名称> --model <模型>`。
 
-镜像配置 CSC CLI、Codex CLI、`rea` CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU、数据库客户端、SMB、LDAP、Hydra、SecLists 等工具，并把 REA 与 pwn-chain 技能放入两种 CLI 的技能目录。REA MCP 和 IDA 未配置。本分支按操作者要求不构建镜像、不运行测试；实际安装与网关兼容性由操作者在目标环境验证。
+镜像配置 CSC CLI、Codex CLI、`rea` CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU、数据库客户端、SMB、LDAP、Hydra、SecLists 等工具，并把 REA 与 pwn-chain 技能放入两种 CLI 的技能目录。REA MCP 和 IDA 未配置。完整镜像已在部署宿主机构建，真实目标上的模型会话与测试流程仍由操作者运行和验证。

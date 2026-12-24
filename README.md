@@ -38,6 +38,10 @@ docker run -d --name sapper-pentest \
 
 运行时会把中文 [AGENTS.md](AGENTS.md) 写入指挥官和工作者目录。角色提示词见 [templates/pentest](templates/pentest)；机器接口名称和 JSON 字段仍使用原名。
 
+## Web 控制台
+
+可选的 [Web 控制台](web/README.md)先保存可复用的模型配置并检查文本与工具调用，再填写任务名称、选择模型、粘贴任意格式的任务上下文。创建任务会从原文提取目标并启动指挥官；页面显示工作者状态、运行日志、只读事实图和交付包下载。它在宿主机运行，通过现有 Docker 入口与 JSON 账本工作，不改变 tmux 派工逻辑。没有任务内容和目标时不会启动目标研究。
+
 ## CLI 与工具
 
 | 接口 | 用途 |
@@ -54,7 +58,7 @@ docker run -d --name sapper-pentest \
 
 单一 [Dockerfile](docker/Dockerfile) 配置 CSC/Codex CLI、REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
 
-构建文件合并了重复的 apt/pip 安装，移除了比赛平台和旧答题提示词，加入了与渗透研究相关的数据库、内网和逆向工具。离线知识库改为 18 条中文方法条目。镜像尚未构建，本轮按要求不运行测试或访问真实目标，因此没有实测体积或运行结论。
+构建文件合并了重复的 apt/pip 安装，移除了比赛平台和旧答题提示词，加入了与渗透研究相关的数据库、内网和逆向工具。离线知识库改为 18 条中文方法条目。完整镜像已在部署宿主机构建；真实目标测试由操作者在任务页提交后执行，镜像构建本身未访问目标。
 
 项目配置的 `inputs` 可填写环境变量或保险库中的凭据引用、容器内已挂载的源码仓库路径、业务背景摘要及文档路径。目标仍由 `targets` 指定；实际凭据不写入配置。经正式 finding 和两次同条件 EXP 验证后，`research deliver --file <交付说明.json> --output <新目录>` 才会生成最终交付目录。
 

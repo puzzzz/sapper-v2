@@ -31,8 +31,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         proxychains4 ruby \
     && rm -rf /var/lib/apt/lists/* /usr/share/seclists/IOCs /usr/share/seclists/Misc
 
+# Kali 的 ropper 包已处理 Python 3.14；PyPI 的 filebytes 构建脚本仍依赖已移除的 ast.Str。
+RUN apt-get update && apt-get install -y --no-install-recommends ropper \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN pip3 install --no-cache-dir --break-system-packages \
-        requests pyjwt "unicorn==2.0.1.post1" pwntools ROPgadget ropper pycryptodome sympy \
+        requests pyjwt "unicorn==2.0.1.post1" pwntools ROPgadget pycryptodome sympy \
     && gem install one_gadget --no-document \
     && npm install -g @costrict/csc @openai/codex \
     && npm install -g rea-agents@6.9.0 \
