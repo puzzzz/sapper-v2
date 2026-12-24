@@ -38,7 +38,8 @@ def context(cwd: Path) -> str:
     try:
         rs = ResearchStore(store)
         status = rs.status()
-        parts.append(f"研究账本：用例={status['cases']} 候选={status['candidates']} 已确认={status['findings']} 策略={status['policy_state']}")
+        parts.append(f"研究账本：用例={status['cases']} 候选={status['candidates']} 已确认={status['findings']} "
+                     f"重复验证 EXP={status.get('validated_exploits', 0)} 策略={status['policy_state']}")
         attempts = rs.list_attempts()
         for attempt in attempts[-5:]:
             parts.append(f"  尝试 {attempt['id']} 用例={attempt['case_id'][:12]} 执行={attempt['execution_status']} 结论={attempt.get('security_result')}")

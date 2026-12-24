@@ -1,5 +1,7 @@
 # Sapper：持续渗透研究指挥官
 
+**输入：**必须提供授权目标环境；测试凭据引用、代码仓库和业务背景可选。**最终输出：**当前测试范围和目标版本中，实际复现并独立确认的最高已验证危害报告，以及同一脚本重复成功、带使用条件和证据的 EXP 文件。证据不足时保留阶段报告，不把推测当作最终漏洞。
+
 本分支只有 **pentest 工作流**。指挥官通过 tmux 派遣工作者：按任务难度选侦察兵、士兵或将军，按内容选产品情报、威胁建模、黑盒、二进制逆向、源码辅助、独立验证或报告等七类专业分工；策划、盲点审查和联络等任务可按场景派生临时角色。共享 `.sapper` 目录沿用 sapper-v2 的 JSON 节点、原子写入和文件锁。项目持续待命，直到操作者停止。可选的 `dispatch` 与 `auto` 为单个授权资产执行有界的“规划、研究、图验证、交接”循环，仍由指挥官负责全局派工。
 
 黑盒行为是主要证据；有源码时用源码解释路径，无源码时用获准取得的二进制样本逆向。每个逻辑测试用例有语义指纹，每次执行有独立尝试记录，成功、阴性、工具故障和中断都可查询。疑似漏洞由另一名工作者复核，报告区分权限入口、实际影响、严重程度和 L1–L4 证据等级。
@@ -8,7 +10,7 @@
 
 ## 快速开始
 
-填写 [项目配置示例](examples/pentest/engagement.json)中的资产、版本和测试账号引用。配置文件放在项目账本之外，研究目录配置持久卷。仅使用本地 CLI 时：
+填写 [项目配置示例](examples/pentest/engagement.json)中的目标资产；测试账号引用可选，实际版本在研究用例中记录。配置文件放在项目账本之外，研究目录配置持久卷。仅使用本地 CLI 时：
 
 ```bash
 python3 lib/sapper.py --store /tmp/sapper-research/.sapper research init \
@@ -43,6 +45,7 @@ docker run -d --name sapper-pentest \
 | `research run` | 运行工具并记录退出码、超时、输出哈希；证据检查后用 `research assess` 评定 |
 | `research diff` | 对照不同身份读取同一合成对象的响应 |
 | `research binary/source/crash` | radare2 静态分析、源码搜索、崩溃样本分组 |
+| `research exploit/exploits/deliver` | 登记重复成功的 EXP，导出最高已验证危害的报告、EXP、证据和哈希清单 |
 | `sapper dispatch/auto/brainstorm-pick` | 结构化规划、执行、图验证、多方案策划、盲点审查与有界自动研究 |
 | `sapper recall/doc/validate/view` | 相似记录召回、详细文档编辑、可选图诊断和只读 HTML 图 |
 | `sapper kb` | 离线中文渗透研究方法检索与扩展；条目须按当前目标核实 |
@@ -50,6 +53,8 @@ docker run -d --name sapper-pentest \
 单一 [Dockerfile](docker/Dockerfile) 配置 Claude/Codex CLI、REA CLI、Ghidra/JDK、radare2、AFL++、gdb、pwntools、ROPgadget、ropper、one_gadget、QEMU 和常见黑盒工具。镜像还放入按本项目流程整理的 [pwn-chain 技能](skills/pwn-chain/SKILL.md)与 [REA 技能](skills/rea/SKILL.md)。构建入口只有完整的 pentest 镜像，REA 不自动注册 MCP，也不包含 IDA。`research binary` 使用 radare2；其他 REA 命令可由 `research run` 记账，Ghidra 中间文件保存在 `/work/runs/rea-checkpoints`。
 
 构建文件合并了重复的 apt/pip 安装，移除了比赛平台和旧答题提示词，加入了与渗透研究相关的数据库、内网和逆向工具。离线知识库改为 18 条中文方法条目。镜像尚未构建，本轮按要求不运行测试或访问真实目标，因此没有实测体积或运行结论。
+
+项目配置的 `inputs` 可填写环境变量或保险库中的凭据引用、容器内已挂载的源码仓库路径、业务背景摘要及文档路径。目标仍由 `targets` 指定；实际凭据不写入配置。经正式 finding 和两次同条件 EXP 验证后，`research deliver --file <交付说明.json> --output <新目录>` 才会生成最终交付目录。
 
 ## 文档
 

@@ -815,6 +815,18 @@ def cmd_research(args) -> int:
                 result = {"record": record, "created": created}
             elif action == "retests":
                 result = rs.list_retests(args.id)
+            elif action == "exploit":
+                import research_delivery
+                result = research_delivery.record_exploit(rs, item_id(),
+                                                          research._read(input_path()), args.worker)
+            elif action == "exploits":
+                import research_delivery
+                result = research_delivery.list_exploits(rs, args.id)
+            elif action == "deliver":
+                import research_delivery
+                if not args.output:
+                    raise research.ResearchError("deliver 需要 --output 交付目录")
+                result = research_delivery.deliver(rs, research._read(input_path()), Path(args.output))
             elif action == "claim":
                 result = rs.claim_case(item_id(), args.worker, args.reason, args.lease_seconds,
                                        offline=args.offline)
@@ -889,6 +901,7 @@ def build_parser() -> argparse.ArgumentParser:
         "coverage", "coverages", "coverage-history", "retest", "retests",
         "renew", "reconcile", "history", "artifact", "http", "run", "diff", "binary",
         "source", "crash", "crashes", "crash-triage", "candidate", "review", "report",
+        "exploit", "exploits", "deliver",
     ])
     research_parser.add_argument("--policy", help="初始化时使用的项目配置文件")
     research_parser.add_argument("--file", help="JSON 输入或已检查的证据文件")
@@ -901,7 +914,7 @@ def build_parser() -> argparse.ArgumentParser:
     research_parser.add_argument("--lease-seconds", type=int, default=900)
     research_parser.add_argument("--offline", action="store_true")
     research_parser.add_argument("--redacted", action="store_true")
-    research_parser.add_argument("--output", help="写入生成的报告")
+    research_parser.add_argument("--output", help="report 写入报告文件；deliver 写入新的交付目录")
     research_parser.set_defaults(func=cmd_research)
 
     graph_parser = commands.add_parser("graph", help="读取共享事实、工作单和提示")

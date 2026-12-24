@@ -214,6 +214,48 @@ def validate_policy(policy: dict) -> dict:
         if not isinstance(grant.get("max_requests"), int) or isinstance(grant["max_requests"], bool) or grant["max_requests"] < 1:
             raise ResearchError("动作授权需要正整数 max_requests")
         _iso(_required_text(grant, "expires_at"))
+    inputs = policy.get("inputs", {})
+    if not isinstance(inputs, dict):
+        raise ResearchError("inputs 必须是对象")
+    credential_refs = inputs.get("credential_refs", [])
+    if not isinstance(credential_refs, list):
+        raise ResearchError("inputs.credential_refs 必须是数组")
+    credential_ids = set()
+    for item in credential_refs:
+        if not isinstance(item, dict):
+            raise ResearchError("每个凭据引用必须是对象")
+        credential_id = _id(_required_text(item, "id"), "凭据引用")
+        if credential_id in credential_ids:
+            raise ResearchError("凭据引用 ID 重复")
+        credential_ids.add(credential_id)
+        if _required_text(item, "asset_id") not in seen:
+            raise ResearchError("凭据引用的资产不在目标范围内")
+        _required_text(item, "principal")
+        secret_ref = _required_text(item, "secret_ref")
+        if not re.fullmatch(r"(?:ENV:[A-Za-z_][A-Za-z0-9_]*|VAULT:[A-Za-z0-9_./:-]+)", secret_ref):
+            raise ResearchError("secret_ref 只能是 ENV:变量名或 VAULT:引用，不填写明文凭据")
+    repositories = inputs.get("source_repositories", [])
+    if not isinstance(repositories, list):
+        raise ResearchError("inputs.source_repositories 必须是数组")
+    for item in repositories:
+        if not isinstance(item, dict) or _required_text(item, "asset_id") not in seen:
+            raise ResearchError("源码仓库需要已授权的 asset_id")
+        if not Path(_required_text(item, "path")).is_absolute():
+            raise ResearchError("源码仓库 path 必须是运行环境中的绝对路径")
+        if "revision" in item:
+            _required_text(item, "revision")
+    background = inputs.get("business_background")
+    if background is not None:
+        if not isinstance(background, dict):
+            raise ResearchError("inputs.business_background 必须是对象")
+        if "summary" in background:
+            _required_text(background, "summary")
+        paths = background.get("document_paths", [])
+        if not isinstance(paths, list) or any(
+                not isinstance(path, str) or not Path(path).is_absolute() for path in paths):
+            raise ResearchError("业务背景 document_paths 必须是绝对路径数组")
+        if not background.get("summary") and not paths:
+            raise ResearchError("业务背景需要 summary 或 document_paths")
     limits = policy.get("limits", {})
     if not isinstance(limits, dict):
         raise ResearchError("limits 必须是对象")
@@ -371,10 +413,16 @@ class ResearchStore:
         for case in cases:
             status = case.get("last_result") or "untested"
             counts[status] = counts.get(status, 0) + 1
+        inputs = policy.get("inputs", {})
         return {"engagement": policy["id"], "policy_sha256": ref["sha256"],
                 "policy_state": policy_state(policy), "cases": len(cases),
+                "inputs": {"targets": len(policy["targets"]),
+                           "credential_refs": len(inputs.get("credential_refs", [])),
+                           "source_repositories": len(inputs.get("source_repositories", [])),
+                           "business_background": bool(inputs.get("business_background"))},
                 "case_results": counts, "candidates": len(candidates),
                 "findings": len(list(self.findings.glob("*.json"))),
+                "validated_exploits": len(list((self.root / "exploits").glob("*.json"))),
                 "crash_groups": len(list((self.root / "crashes").glob("*.json"))),
                 "profile_claims": len(profile["claims"]) if profile else 0,
                 "boundaries": len(threat["boundaries"]) if threat else 0,
@@ -693,7 +741,8 @@ class ResearchStore:
                 raise ResearchError("重复测试需要 --reason")
             attempt_id = "a" + secrets.token_hex(12)
             attempt = {"id": attempt_id, "case_id": fingerprint, "worker": worker,
-                       "started_at": utc_now(), "finished_at": None,
+                       "started_at": utc_now(), "started_at_ns": time.time_ns(),
+                       "finished_at": None,
                        "execution_status": "running", "security_result": None,
                        "policy_sha256": ref["sha256"], "retry_reason": retry_reason,
                        "evidence_refs": [], "error": None}
@@ -758,6 +807,12 @@ class ResearchStore:
         refs = assessment.get("evidence_refs", [])
         if not isinstance(refs, list) or any(not isinstance(v, str) for v in refs):
             raise ResearchError("evidence_refs 必须是字符串数组")
+        effect_refs = assessment.get("effect_evidence_refs", [])
+        if (not isinstance(effect_refs, list) or
+                any(not isinstance(v, str) for v in effect_refs)):
+            raise ResearchError("effect_evidence_refs 必须是字符串数组")
+        if effect_refs and security != "suspected_vulnerability":
+            raise ResearchError("只有疑似漏洞结果可标记实际效果证据")
         self.check_refs(refs)
         with self.store.locked():
             path = self.attempts / (attempt_id + ".json")
@@ -772,8 +827,11 @@ class ResearchStore:
             combined_refs = list(dict.fromkeys(attempt["evidence_refs"] + refs))
             if security == "suspected_vulnerability" and not combined_refs:
                 raise ResearchError("疑似漏洞需要 evidence_refs")
+            if not set(effect_refs).issubset(combined_refs):
+                raise ResearchError("实际效果证据必须属于本次尝试的 evidence_refs")
             attempt.update({"security_result": security, "observed": observed,
                             "evidence_refs": combined_refs, "assessment_reason": reason,
+                            "effect_evidence_refs": list(dict.fromkeys(effect_refs)),
                             "assessed_at": utc_now()})
             _write(path, attempt)
             case["last_result"] = security
@@ -1011,6 +1069,8 @@ class ResearchStore:
                         verification.get("execution_status") != "completed" or
                         verification.get("security_result") != "suspected_vulnerability"):
                     raise ResearchError("确认漏洞需要复核者独立完成的疑似漏洞验证尝试")
+                if not isinstance(verification.get("observed"), str) or not verification["observed"].strip():
+                    raise ResearchError("确认漏洞需要复核者记录实际观察到的权限效果")
                 refs = review.get("evidence_refs")
                 if not isinstance(refs, list) or not refs:
                     raise ResearchError("确认漏洞需要独立的 evidence_refs")
@@ -1022,6 +1082,8 @@ class ResearchStore:
                     raise ResearchError("独立验证至少需要一份新证据文件")
                 fid = "v" + secrets.token_hex(10)
                 finding = {"id": fid, "candidate_id": candidate_id,
+                           "asset_id": source_case["spec"]["asset_id"],
+                           "target_version": source_case["spec"]["target_version"],
                            "source_case_id": candidate["source_case_id"],
                            "source_attempt_id": candidate["source_attempt_id"],
                            "verification_attempt_id": verification_id,
@@ -1039,9 +1101,11 @@ class ResearchStore:
                            "root_cause": review.get("root_cause"),
                            "remediation": review.get("remediation"),
                            "reproduction_summary": review.get("reproduction_summary"),
+                           "source_observed": candidate["observed"],
+                           "verification_observed": verification["observed"],
                            "exploit_steps": exploit_steps,
                            "reason": review["reason"], "reviewer": reviewer,
-                           "confirmed_at": utc_now()}
+                           "confirmed_at": utc_now(), "confirmed_at_ns": time.time_ns()}
                 _write(self.findings / (fid + ".json"), finding)
                 candidate["finding_id"] = fid
             candidate["state"] = decision
@@ -1180,13 +1244,17 @@ class ResearchStore:
             lines.append("暂无已确认漏洞。")
         for finding in findings:
             level = finding["evidence_level"] or "未达线上 L1–L4（仅本地复现）"
+            source_spec = self.get_case(finding["source_case_id"])["spec"]
             lines.extend([f"### {finding['id']}", "",
+                          f"资产：{source_spec['asset_id']}；目标版本：{source_spec['target_version']}", "",
                           f"入口：{display_label(finding['entry_class'])}；边界：{finding['boundary_id']}；"
                           f"证据等级：{level}；严重程度：{display_label(finding.get('assessed_severity', 'unrated'))}", "",
                           f"原权限：{finding['required_capability']}；新增能力：{finding['gained_capability']}", "",
                           f"影响类型：{display_label(finding.get('impact_type', 'unrated'))}；验证环境：{display_label(finding.get('verified_environment', 'unknown'))}；"
                           f"最后一跳：{'已验证' if finding.get('last_hop_verified') else '仅本地/未在线上验证'}", "",
                           f"验证理由：{finding['reason']}", "",
+                          f"来源观察：{finding.get('source_observed') or '见来源尝试'}；"
+                          f"独立复核观察：{finding.get('verification_observed') or '见独立复现尝试'}", "",
                           f"复现摘要：{finding.get('reproduction_summary') or '见来源与复现尝试'}", "",
                           f"根因：{finding.get('root_cause') or '待分析'}", "",
                           f"修复建议：{finding.get('remediation') or '待分析'}", "",
@@ -1197,6 +1265,16 @@ class ResearchStore:
                 lines.append(f"- 利用步骤：{step['description']}（尝试 {step['attempt_id']}）")
             if finding.get("exploit_steps"):
                 lines.append("")
+            from research_delivery import list_exploits
+            exploit_records = list_exploits(self, finding["id"])
+            if exploit_records:
+                latest_exploit = exploit_records[-1]
+                lines.append(f"- EXP：{latest_exploit['filename']}；SHA-256 {latest_exploit['artifact_ref']}；"
+                             f"重复成功尝试 {', '.join(latest_exploit['validation_attempt_ids'])}；"
+                             f"适用版本 {latest_exploit['target_version']}。")
+            else:
+                lines.append("- EXP：尚未登记重复运行验证，当前报告不是最终交付包。")
+            lines.append("")
         lines.extend(["## 待确认与驳回候选", ""])
         pending = [c for c in candidates if c.get("state") != "confirmed"]
         if not pending:

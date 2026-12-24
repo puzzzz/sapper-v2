@@ -22,6 +22,8 @@
 
 给 `/work/runs` 挂持久卷；项目账本位于 `/work/runs/<engagement-id>/.sapper`，CLI 会话历史默认位于同项目 `cli-state`，以便容器重建后在原工作目录续跑。若使用 Claude 或 Codex 的账户登录，应在这个持久目录对应的容器环境内完成登录；也可按 CLI 支持的方式提供 API 凭据。项目配置文件应位于账本目录之外。若配置时间窗口，到期后进程仍待命，HTTP 单请求接口暂停；工作者的通用 shell 继续存在，由执行者按项目规则管理实际目标动作。
 
+配置的 `targets` 是必需的目标环境。可选 `inputs.credential_refs` 写 `ENV:变量名` 或 `VAULT:引用`，实际凭据由容器环境或已接入的保险库提供；`VAULT:` 本身只是定位信息，不自动取密。可选源码仓库与业务背景文档须挂载到 `inputs` 写明的容器内绝对路径。EXP 和最终交付目录放在持久卷中；交付目录应位于 `.sapper` 账本之外，便于单独移交和核对哈希。
+
 `worker.sh spawn <资产ID> --tier scout|soldier|general --role <角色>` 默认启动持续 TUI；加 `-p --minutes N` 后成为一次性限时任务，再显式加 `--auto` 则运行仅限该资产的结构化事实图循环。结束时输出保存在工作目录的 `.bounded-output.txt`，不会自动重做。该文件是工作目录内的原始输出，引用到共享账本或报告前应先脱敏。TUI 异常退出会在原目录续跑，超过次数后在看板标为“需人工处理”；核对用例历史后可使用 `worker.sh retry <窗口名>`。工作者完成并交接后创建 `.worker-done`，看门狗不再续跑。`worker.sh board` 显示空闲、退出、角色、模型与未解决求助；`hint` 写入持久提示，`signal HELP|REPORT|RESOLVED` 写入协作事实，直接 `msg` 另写项目 `ai-channel.jsonl`。指挥官和 Claude 工作者的项目级钩子会注入简短账本状态；Codex 工作者通过中文 `AGENTS.md` 和任务文件接续。
 
 可选的 `SAPPER_KEY_POOL_FILE` 示例（凭据由环境变量提供，文件挂载为只读）：

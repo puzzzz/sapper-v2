@@ -22,7 +22,8 @@ def render(store, refresh: bool = False) -> str:
     try:
         research = ResearchStore(store).status()
         summary = (f"用例 {research['cases']} · 候选 {research['candidates']} · "
-                   f"已确认 {research['findings']} · 策略 {_cell(research['policy_state'])}")
+                   f"已确认 {research['findings']} · EXP {research.get('validated_exploits', 0)} · "
+                   f"策略 {_cell(research['policy_state'])}")
     except Exception:
         summary = "研究账本暂不可读；请检查项目配置"
     rows = []

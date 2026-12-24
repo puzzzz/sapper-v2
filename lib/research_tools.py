@@ -110,30 +110,59 @@ def run_command(rs: ResearchStore, value: dict, worker: str) -> dict:
     observed = value.get("observed", "命令已结束，请检查证据后评定结果")
     if not isinstance(observed, str) or not observed:
         raise ResearchError("observed 必须是非空字符串")
+    exp_source = None
+    exp_argv_path = None
+    exp_ref = None
+    if value.get("exp_path") is not None:
+        raw_path = value["exp_path"]
+        if not isinstance(raw_path, str) or not raw_path or value.get("exp_redacted") is not True:
+            raise ResearchError("EXP 文件需要 exp_path 和 exp_redacted=true")
+        exp_source = Path(raw_path)
+        if not exp_source.is_absolute():
+            exp_source = (cwd or Path.cwd()) / exp_source
+        exp_source = exp_source.resolve()
+        base = cwd or Path.cwd()
+        exp_argv_path = next(((base / arg) for arg in argv
+                              if (base / arg).resolve() == exp_source), None)
+        if exp_argv_path is None:
+            raise ResearchError("argv 必须直接引用 exp_path 对应的文件")
+        exp_ref = rs.save_artifact(exp_source, True)["sha256"]
+    elif value.get("exp_redacted") is not None:
+        raise ResearchError("exp_redacted 只能与 exp_path 一起使用")
     attempt = rs.claim_case(case_id, worker, value.get("retry_reason"),
                             lease_seconds=timeout + 60,
                             offline=value.get("offline_analysis", False))
     try:
         captured = _capture(argv, cwd, timeout)
+        exp_changed = False
+        if exp_argv_path:
+            try:
+                exp_changed = hashlib.sha256(exp_argv_path.read_bytes()).hexdigest() != exp_ref
+            except OSError:
+                exp_changed = True
         stdout = captured.pop("stdout")
         stderr = captured.pop("stderr")
-        metadata = {"case_id": case_id, "tool": Path(argv[0]).name,
+        metadata = {"kind": "research_run", "attempt_id": attempt["id"],
+                    "case_id": case_id, "tool": Path(argv[0]).name,
                     "argv_sha256": hashlib.sha256(json.dumps(argv).encode()).hexdigest(),
+                    "exp_artifact_ref": exp_ref, "exp_changed": exp_changed,
                     "redacted_command": value.get("redacted_command"),
                     "cwd": str(cwd) if cwd else None, **captured,
                     "stdout": {k: v for k, v in stdout.items() if k != "saved"},
                     "stderr": {k: v for k, v in stderr.items() if k != "saved"}}
-        refs = []
+        refs = [exp_ref] if exp_ref else []
         if save_output:
             metadata["stdout"]["artifact_ref"] = rs.save_artifact_bytes(stdout["saved"], True)["sha256"]
             metadata["stderr"]["artifact_ref"] = rs.save_artifact_bytes(stderr["saved"], True)["sha256"]
             refs.extend([metadata["stdout"]["artifact_ref"], metadata["stderr"]["artifact_ref"]])
         manifest = rs.save_artifact_bytes(json.dumps(metadata, ensure_ascii=False).encode(), True)
         refs.append(manifest["sha256"])
-        execution = "completed" if captured["exit_code"] == 0 and not captured["timed_out"] else "tool_error"
+        execution = ("completed" if captured["exit_code"] == 0 and
+                     not captured["timed_out"] and not exp_changed else "tool_error")
         result = {"execution_status": execution, "evidence_refs": refs,
                   "observed": observed if execution == "completed" else None,
-                  "error": ("命令执行超时" if captured["timed_out"] else
+                  "error": ("EXP 文件在命令执行期间发生变化或不可读取" if exp_changed else
+                            "命令执行超时" if captured["timed_out"] else
                             f"退出码 {captured['exit_code']}") if execution != "completed" else None}
         if execution == "completed":
             result["security_result"] = "inconclusive"
