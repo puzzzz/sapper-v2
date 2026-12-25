@@ -1,4 +1,4 @@
-"""仅在当前 pentest 项目中增删 CSC 上下文钩子。"""
+"""仅在当前 pentest 项目中增删 CSC 上下文与压缩钩子。"""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-EVENTS = {"SessionStart": "sessionstart", "UserPromptSubmit": "userpromptsubmit"}
+EVENTS = {"SessionStart": "sessionstart", "UserPromptSubmit": "userpromptsubmit",
+          "PreCompact": "precompact"}
 
 
 def _owned(command: object, script: Path, action: str) -> bool:

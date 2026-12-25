@@ -40,7 +40,7 @@ docker run -d --name sapper-pentest \
 
 ## Web 控制台
 
-可选的 [Web 控制台](web/README.md)先保存可复用的模型配置并检查文本与工具调用，再填写任务名称、选择模型、粘贴任意格式的任务上下文。原文作为环境目标交给指挥官拆解，能识别的 Web 或二进制入口额外关联专用工具；页面显示工作者状态、运行日志、只读事实图和交付包下载。它在宿主机运行，通过现有 Docker 入口与 JSON 账本工作，不改变 tmux 派工逻辑。原文未给出具体目标时，只整理已有资料并记录待补信息。
+可选的 [Web 控制台](web/README.md)先保存可复用的模型配置并检查文本与工具调用，再填写任务名称、选择主模型及可选后备模型、粘贴任意格式的任务上下文。模型可按侦察、普通与攻坚任务分层。原文作为环境目标交给指挥官拆解，能识别的 Web 或二进制入口额外关联专用工具；页面显示工作者状态、运行日志、只读事实图和交付包下载。它在宿主机运行，通过现有 Docker 入口与 JSON 账本工作，不改变 tmux 派工逻辑。原文未给出具体目标时，只整理已有资料并记录待补信息。
 
 ## CLI 与工具
 
@@ -68,6 +68,7 @@ docker run -d --name sapper-pentest \
 - [架构与数据契约](docs/PENTEST-RESEARCH-HARNESS.zh-CN.md)
 - [架构决定](docs/PENTEST-ARCHITECTURE-DECISION.zh-CN.md)
 - [旧机制补回与不补回的理由](docs/CAPABILITY-RESTORE-DECISIONS.zh-CN.md)
+- [长任务机制补强](docs/PENTEST-LONG-TASK-GAPS.zh-CN.md)
 - [L1–L4 报告口径](report/README.md)
 
 真实目标的授权范围、测试动作和最终验证由项目负责人按当前项目规则掌握。

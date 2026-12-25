@@ -4,7 +4,7 @@ if (probe) {
     const form = probe.closest("form");
     const status = document.getElementById("model-probe-status");
     const fields = new URLSearchParams();
-    for (const name of ["csrf", "model_base_url", "model_id", "model_key"]) {
+    for (const name of ["csrf", "model_base_url", "model_id", "model_key", "model_scout", "model_soldier", "model_general"]) {
       fields.set(name, form.elements.namedItem(name).value);
     }
     probe.disabled = true;
@@ -26,7 +26,7 @@ if (probe) {
       probe.disabled = false;
     }
   });
-  for (const name of ["model_base_url", "model_id", "model_key"]) {
+  for (const name of ["model_base_url", "model_id", "model_key", "model_scout", "model_soldier", "model_general"]) {
     probe.closest("form").elements.namedItem(name).addEventListener("input", () => {
       const status = document.getElementById("model-probe-status");
       status.textContent = "";

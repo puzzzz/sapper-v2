@@ -4,6 +4,7 @@
 import fcntl
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -83,6 +84,23 @@ def candidates(gateway: str) -> list[dict]:
     return result
 
 
+def fallback_gateways(primary: str) -> list[str]:
+    """只有显式配置的网关可以在凭据故障后接管主网关。"""
+    raw = os.environ.get("SAPPER_FALLBACK_GATEWAYS", "")
+    if not raw:
+        return []
+    configured = json.loads(raw)
+    if not isinstance(configured, dict):
+        raise ValueError("SAPPER_FALLBACK_GATEWAYS 必须是以主网关为键的 JSON 对象")
+    names = configured.get(primary, [])
+    if not isinstance(names, list) or any(
+        not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", name)
+        for name in names
+    ):
+        raise ValueError(f"网关 {primary} 的后备网关列表无效")
+    return list(dict.fromkeys(name for name in names if name != primary))
+
+
 def state_paths(store: Path) -> tuple[Path, Path]:
     root = store.parent
     return root / ".model-route-state.json", root / ".model-route-state.lock"
@@ -95,7 +113,7 @@ def read_state(path: Path) -> dict:
             return value
     except (OSError, ValueError):
         pass
-    return {"active": {}, "tried": {}}
+    return {"active": {}, "tried": {}, "route": {}}
 
 
 def write_state(path: Path, value: dict) -> None:
@@ -115,21 +133,32 @@ def write_state(path: Path, value: dict) -> None:
 
 
 def current(store: Path, gateway: str) -> tuple[dict, int]:
-    choices = candidates(gateway)
     path, lock_path = state_paths(store)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
-        index = read_state(path).get("active", {}).get(gateway, 0)
+        state = read_state(path)
+        selected = state.get("route", {}).get(gateway, gateway)
+        if selected not in [gateway, *fallback_gateways(gateway)]:
+            selected = gateway
+        choices = candidates(selected)
+        index = state.get("active", {}).get(selected, 0)
     if not isinstance(index, int) or not 0 <= index < len(choices):
         index = 0
     return choices[index], index
 
 
-def recover(store: Path, gateway: str, used_index: int) -> str:
-    choices = candidates(gateway)
-    if len(choices) < 2:
-        return "exhausted"
+def _recent_history(tried: dict, gateway: str, now: float, window: int) -> list[dict]:
+    return [item for item in tried.get(gateway, [])
+            if isinstance(item, dict) and isinstance(item.get("index"), int)
+            and isinstance(item.get("at"), (int, float)) and now - item["at"] < window]
+
+
+def recover(store: Path, gateway: str, used_index: int, used_gateway: str | None = None) -> str:
+    routes = [gateway, *fallback_gateways(gateway)]
+    used_gateway = used_gateway or gateway
+    if used_gateway not in routes:
+        return "already"
     path, lock_path = state_paths(store)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+") as lock:
@@ -137,25 +166,39 @@ def recover(store: Path, gateway: str, used_index: int) -> str:
         state = read_state(path)
         active = state.setdefault("active", {})
         tried = state.setdefault("tried", {})
-        index = active.get(gateway, 0)
+        route = state.setdefault("route", {})
+        selected = route.get(gateway, gateway)
+        if selected != used_gateway:
+            return "already"
+        choices = candidates(selected)
+        index = active.get(selected, 0)
         if not isinstance(index, int) or not 0 <= index < len(choices):
             index = 0
         if used_index != index:
             return "already"
         now = time.time()
         window = int(os.environ.get("SAPPER_ROTATION_WINDOW_SECONDS", "3600"))
-        history = [item for item in tried.get(gateway, [])
-                   if isinstance(item, dict) and now - item.get("at", 0) < window]
+        history = _recent_history(tried, selected, now, window)
         history.append({"index": index, "at": now})
+        tried[selected] = history
         blocked = {item["index"] for item in history}
         for offset in range(1, len(choices)):
             next_index = (index + offset) % len(choices)
             if next_index not in blocked:
-                active[gateway] = next_index
-                tried[gateway] = history
+                active[selected] = next_index
                 write_state(path, state)
                 return "rotated"
-        tried[gateway] = history
+        for offset in range(1, len(routes)):
+            next_gateway = routes[(routes.index(selected) + offset) % len(routes)]
+            next_choices = candidates(next_gateway)
+            other_history = _recent_history(tried, next_gateway, now, window)
+            other_blocked = {item["index"] for item in other_history}
+            available = next((i for i in range(len(next_choices)) if i not in other_blocked), None)
+            if available is not None:
+                route[gateway] = next_gateway
+                active[next_gateway] = available
+                write_state(path, state)
+                return "fallback"
         write_state(path, state)
         return "exhausted"
 
@@ -187,9 +230,13 @@ def main() -> int:
         raise ValueError("用法：model_routes.py check <网关> | recover <工作目录>")
     action = sys.argv[1]
     if action == "check":
-        entry, _ = current(Path(os.environ.get("SAPPER_PENTEST_STORE", "/work/runs/unknown/.sapper")), sys.argv[2])
+        gateway = sys.argv[2]
+        entry, _ = current(Path(os.environ.get("SAPPER_PENTEST_STORE", "/work/runs/unknown/.sapper")), gateway)
         if len(sys.argv) >= 6:
             model_for(entry, sys.argv[3], sys.argv[4], sys.argv[5])
+            for backup in fallback_gateways(gateway):
+                for choice in candidates(backup):
+                    model_for(choice, sys.argv[3], "", "")
         return 0
     if action == "recover":
         directory = Path(sys.argv[2])
@@ -202,9 +249,13 @@ def main() -> int:
             used_index = int((directory / ".route-index").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             used_index = 0
-        result = recover(Path(metadata["store"]), gateway, used_index)
+        try:
+            used_gateway = (directory / ".active-gateway").read_text(encoding="utf-8").strip()
+        except OSError:
+            used_gateway = gateway
+        result = recover(Path(metadata["store"]), gateway, used_index, used_gateway)
         print(result)
-        return 0 if result in {"already", "rotated"} else 2
+        return 0 if result in {"already", "rotated", "fallback"} else 2
     raise ValueError(f"未知操作：{action}")
 
 

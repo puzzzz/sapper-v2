@@ -15,6 +15,7 @@ import secrets
 import ssl
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 import zipfile
@@ -116,6 +117,32 @@ def write_private(path: Path, content: str, mode: int = 0o600) -> None:
         os.fsync(stream.fileno())
 
 
+def shared_kb_root() -> Path:
+    """跨任务只读参考库；新增条目由宿主机操作者审核后写入。"""
+    root = DATA_ROOT / "knowledgebase"
+    entries = root / "entries"
+    entries.mkdir(mode=0o755, parents=True, exist_ok=True)
+    root.chmod(0o755)
+    entries.chmod(0o755)
+    for source in (REPO / "kb" / "entries").glob("*.json"):
+        target = entries / source.name
+        if not target.exists():
+            descriptor, temporary = tempfile.mkstemp(prefix=".kb-", dir=entries)
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(source.read_bytes())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(temporary, 0o644)
+                try:
+                    os.link(temporary, target)
+                except FileExistsError:
+                    pass
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+    return root
+
+
 def docker(*args: str, timeout: int = 20) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(["docker", *args], text=True, capture_output=True,
@@ -203,8 +230,9 @@ def create_model(form: dict[str, list[str]]) -> str:
         raise WebError("模型配置名称不能为空，且不能超过 80 字")
     gateway = normalize_gateway(one(form, "model_base_url"))
     model, key = one(form, "model_id"), one(form, "model_key")
+    tier_models = {tier: one(form, "model_" + tier) for tier in ("scout", "soldier", "general")}
     if not model or not key or any("\n" in value or "\r" in value or "\x00" in value
-                                    for value in (gateway, model, key)):
+                                    for value in (gateway, model, key, *tier_models.values())):
         raise WebError("请填写有效的模型 ID 和 API 密钥")
     try:
         concurrency = int(one(form, "model_concurrency") or "8")
@@ -214,15 +242,21 @@ def create_model(form: dict[str, list[str]]) -> str:
         raise WebError("并发工作者数必须在 1 到 32 之间")
     if any(item.get("name") == name for item in model_profiles()):
         raise WebError("模型配置名称已存在，请换一个名称")
-    model_probe(gateway, model, key)
+    for candidate in dict.fromkeys((model, *tier_models.values())):
+        if candidate:
+            model_probe(gateway, candidate, key)
     identifier = f"model-{secrets.token_hex(4)}"
     directory = safe_model(identifier)
     directory.mkdir(mode=0o700)
     profile = {"id": identifier, "name": name, "model_base_url": gateway,
                "model_id": model, "model_concurrency": concurrency,
+               "tier_models": tier_models,
                "created_at": datetime.now(timezone.utc).isoformat()}
     env_text = (f"OPENAI_BASE_URL={gateway}\nOPENAI_API_KEY={key}\nSAPPER_MODEL={model}\n"
                 f"SAPPER_MAX_WORKERS={concurrency}\n")
+    for tier, candidate in tier_models.items():
+        if candidate:
+            env_text += f"SAPPER_MODEL_{tier.upper()}={candidate}\n"
     write_private(directory / "profile.json", json.dumps(profile, ensure_ascii=False, indent=2) + "\n")
     write_private(directory / "model.env", env_text)
     return identifier
@@ -294,6 +328,23 @@ def prepare_project(form: dict[str, list[str]]) -> tuple[dict, dict, str, str]:
         raise WebError("请填写不超过 60000 字的任务上下文")
     profile_id = one(form, "model_profile")
     profile, env_text = profile_config(profile_id)
+    fallback_id = one(form, "fallback_profile")
+    fallback_name = ""
+    if fallback_id:
+        if fallback_id == profile_id:
+            raise WebError("后备模型配置需要与主模型不同")
+        fallback, fallback_env = profile_config(fallback_id)
+        fallback_key = next((line.split("=", 1)[1] for line in fallback_env.splitlines()
+                             if line.startswith("OPENAI_API_KEY=")), "")
+        if not fallback_key:
+            raise WebError("后备模型配置缺少 API 密钥")
+        fallback_name = fallback["name"]
+        backup_entry = {"gateway": "fallback_1", "base_url": fallback["model_base_url"],
+                        "api_key": fallback_key, "model": fallback["model_id"],
+                        "models": fallback.get("tier_models", {})}
+        env_text += "SAPPER_KEY_POOL=" + json.dumps([backup_entry], ensure_ascii=False,
+                                                     separators=(",", ":")) + "\n"
+        env_text += 'SAPPER_FALLBACK_GATEWAYS={"default":["fallback_1"]}\n'
     gateway = profile["model_base_url"]
     model = profile["model_id"]
     model_concurrency = profile["model_concurrency"]
@@ -391,6 +442,7 @@ def prepare_project(form: dict[str, list[str]]) -> tuple[dict, dict, str, str]:
         raise WebError(str(exc)) from exc
     metadata = {"id": identifier, "name": task_name, "model_base_url": gateway, "model_id": model,
                 "model_profile": profile_id, "model_profile_name": profile["name"],
+                "fallback_profile": fallback_id, "fallback_profile_name": fallback_name,
                 "model_concurrency": model_concurrency,
                 "input_notes": input_notes,
                 "mounts": mounts, "created_at": datetime.now(timezone.utc).isoformat()}
@@ -436,10 +488,12 @@ def start_project(identifier: str) -> None:
                 "--env-file", str(directory / "model.env"),
                 "-e", "SAPPER_POLICY_PATH=/work/engagement.json",
                 "-e", "SAPPER_DELIVERIES_DIR=/work/deliveries",
+                "-e", "SAPPER_KB_ROOT=/work/knowledgebase",
                 "-v", f"{directory / 'policy.json'}:/work/engagement.json:ro",
                 "-v", f"{directory / 'context.md'}:/work/inputs/context.md:ro",
                 "-v", f"{directory / 'runs'}:/work/runs",
-                "-v", f"{directory / 'deliveries'}:/work/deliveries"]
+                "-v", f"{directory / 'deliveries'}:/work/deliveries",
+                "-v", f"{shared_kb_root()}:/work/knowledgebase:ro"]
         for source, destination in metadata.get("mounts", []):
             args += ["-v", f"{source}:{destination}:ro"]
         result = docker(*args, IMAGE, timeout=60)
@@ -552,12 +606,15 @@ def models_page(message: str = "", error: bool = False, form: dict[str, list[str
     profiles = model_profiles()
     rows = "".join(f'<tr><td>{esc(item["name"])}</td><td>{esc(item["model_id"])}</td>'
                    f'<td>{esc(item["model_base_url"])}</td>'
-                   f'<td>{esc(item["model_concurrency"])}</td></tr>' for item in profiles)
+                   f'<td>{esc(item["model_concurrency"])}</td>'
+                   f'<td>{esc(" / ".join(item.get("tier_models", {}).get(tier) or "默认"
+                                      for tier in ("scout", "soldier", "general")))}</td></tr>'
+                   for item in profiles)
     body = f'''<div class="heading"><p class="eyebrow">模型配置</p><h1>保存模型，任务直接复用</h1>
 <p>模型配置只需填写一次。保存前会检查文本回复和工具调用；任务创建时选择一个已保存的配置。</p></div>
 <section class="card"><h2>已保存的模型</h2><div class="scroll"><table><thead><tr>
-<th>配置名称</th><th>模型 ID</th><th>网关</th><th>并发工作者数</th></tr></thead><tbody>
-{rows or '<tr><td colspan="4">尚无模型配置，请先在下方添加。</td></tr>'}</tbody></table></div></section>
+<th>配置名称</th><th>默认模型 ID</th><th>网关</th><th>并发工作者数</th><th>侦察／普通／攻坚</th></tr></thead><tbody>
+{rows or '<tr><td colspan="5">尚无模型配置，请先在下方添加。</td></tr>'}</tbody></table></div></section>
 <form method="post" action="/models" class="formgrid" autocomplete="off">
 <input type="hidden" name="csrf" value="{csrf_token()}">
 <section class="card"><h2>添加模型配置</h2><div class="fields">
@@ -567,9 +624,12 @@ def models_page(message: str = "", error: bool = False, form: dict[str, list[str
 {input_box("model_key", "API 密钥", "仅存入服务器私有配置", "", True, "password")}
 {input_box("model_concurrency", "并发工作者数", "8", get("model_concurrency", "8"), True, "number",
            "可同时运行 1–32 个工作者，指挥官另占一个模型会话。")}
+{input_box("model_scout", "侦察兵模型 ID（可选）", "空白则用默认模型", get("model_scout"))}
+{input_box("model_soldier", "士兵模型 ID（可选）", "空白则用默认模型", get("model_soldier"))}
+{input_box("model_general", "将军模型 ID（可选）", "空白则用默认模型", get("model_general"))}
 </div><div class="heroactions"><button class="button subtle" id="model-probe" type="button">测试模型连接</button>
 <span id="model-probe-status" role="status" class="muted"></span></div>
-<p class="muted">保存时会再次检查连接；密钥不在页面回显。已有任务使用创建时选中的配置副本。</p>
+<p class="muted">默认模型供指挥官和未单独指定的工作者使用。保存时会检查每个不同的模型 ID；密钥不在页面回显。已有任务使用创建时选中的配置副本。</p>
 <button class="button large" type="submit">保存模型配置</button></section></form>'''
     return page("模型配置", body, message, error)
 
@@ -589,6 +649,10 @@ def new_project(message: str = "", error: bool = False, form: dict[str, list[str
                       f'{" selected" if get("model_profile") == item["id"] else ""}>'
                       f'{esc(item["name"])} · {esc(item["model_id"])} · {esc(item["model_concurrency"])} 工作者</option>'
                       for item in profiles)
+    fallback_options = "".join(f'<option value="{esc(item["id"])}"'
+                               f'{" selected" if get("fallback_profile") == item["id"] else ""}>'
+                               f'{esc(item["name"])} · {esc(item["model_id"])}</option>'
+                               for item in profiles)
     body = f'''<div class="heading"><p class="eyebrow">新建研究任务</p><h1>把任务直接贴进来</h1>
 <p>格式不限：目标网址、SSH、账号、源码地址、产品背景和测试要求可以混在一段文字里。指挥官负责拆解任务并持续研究。</p></div>
 <form method="post" action="/projects" class="formgrid" autocomplete="off">
@@ -598,8 +662,10 @@ def new_project(message: str = "", error: bool = False, form: dict[str, list[str
 <label class="context-label"><span>任务上下文</span>
 <textarea name="task_context" rows="17" maxlength="60000" required placeholder="{esc(example)}">{esc(get("task_context"))}</textarea></label>
 <p class="muted">提交后完整任务原文交给指挥官拆解；能识别出的 Web 和本地样本入口会额外关联专用工具，未识别到也会启动任务。含有网址时，原文会发送到所选模型用于入口识别。若有排除项或禁止动作，请直接写进任务说明。</p></section>
-<section class="card"><h2>02 · 选择模型配置</h2><div class="fields"><label><span>已保存的模型</span>
-<select name="model_profile" required><option value="">请选择</option>{options}</select></label></div>
+<section class="card"><h2>02 · 选择模型配置</h2><div class="fields"><label><span>主模型配置</span>
+<select name="model_profile" required><option value="">请选择</option>{options}</select></label>
+<label><span>后备模型配置（可选）</span><select name="fallback_profile"><option value="">不配置</option>{fallback_options}</select>
+<small>主模型出现明确配额或鉴权故障时，才切换到该配置的网关与模型；任务并发数始终取主配置。</small></label></div>
 <p class="muted">{'' if profiles else '还没有模型配置。'}<a href="/models">配置或检查模型连接</a>。点击开始后会创建项目并启动 CSC 指挥官。</p>
 <button class="button large" type="submit"{' disabled' if not profiles else ''}>开始任务</button></section></form>'''
     return page("新建项目", body, message, error)
@@ -628,7 +694,7 @@ def project_page(identifier: str, message: str = "", error: bool = False) -> byt
     graph_link = f'<a class="button subtle" href="/projects/{identifier}/graph">查看事实图</a>' if status else ""
     input_notes = "".join(f'<p class="muted">{esc(note)}</p>' for note in metadata.get("input_notes", []))
     body = f'''<div class="heading"><p class="eyebrow">项目 · {esc(identifier)}</p><h1>{esc(metadata.get("name", identifier))}</h1>
-<p>模型 {esc(metadata.get("model_id"))} · 并发工作者 {esc(metadata.get("model_concurrency", 8))} · 网关 {esc(metadata.get("model_base_url"))} · 指挥官状态 <b>{esc(STATE_LABEL.get(state, state))}</b></p>
+<p>主模型 {esc(metadata.get("model_id"))} · 后备 {esc(metadata.get("fallback_profile_name") or "未配置")} · 并发工作者 {esc(metadata.get("model_concurrency", 8))} · 网关 {esc(metadata.get("model_base_url"))} · 指挥官状态 <b>{esc(STATE_LABEL.get(state, state))}</b></p>
 <div class="heroactions">{control}{graph_link}<a class="button subtle" href="/projects/{identifier}">刷新</a></div></div>
 <div class="stats">{stats}</div><div class="columns"><section class="card"><h2>授权目标</h2><ul>{targets}</ul>
 {input_notes}
@@ -754,9 +820,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise WebError("表单令牌无效；请刷新页面后重试")
             if self.path == "/model/check":
                 try:
-                    model_probe(one(form, "model_base_url"), one(form, "model_id"),
-                                one(form, "model_key"))
-                    code, message = 200, "文本与工具调用均通过，可以保存项目"
+                    if not one(form, "model_id"):
+                        raise WebError("请填写默认模型 ID")
+                    models = dict.fromkeys((one(form, "model_id"),
+                                            *(one(form, "model_" + tier)
+                                              for tier in ("scout", "soldier", "general"))))
+                    for candidate in models:
+                        if candidate:
+                            model_probe(one(form, "model_base_url"), candidate,
+                                        one(form, "model_key"))
+                    code, message = 200, "所填模型的文本与工具调用均通过，可以保存配置"
                 except WebError as exc:
                     code, message = 400, str(exc)
                 self.send_data(code, json.dumps({"message": message}, ensure_ascii=False).encode("utf-8"),

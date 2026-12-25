@@ -46,7 +46,31 @@ def write_json(path: Path, value: dict) -> None:
             os.unlink(name)
 
 
-def collect_workers(root: Path, engagement: str, session: str) -> list[dict]:
+def ledger_activity(store: Path, now: int) -> tuple[dict[str, tuple[int, str]], dict[str, int]]:
+    """用持久记录补充窗格画面，避免把无屏幕输出误判成无进展。"""
+    latest: dict[str, tuple[int, str]] = {}
+    recent = {"attempts": 0, "facts": 0, "findings": 0}
+    for kind, folder, field in (
+        ("attempts", store / "tests" / "attempts", "worker"),
+        ("facts", store / "facts", "creator"),
+        ("findings", store / "findings", "reviewer"),
+    ):
+        for path in folder.glob("*.json"):
+            try:
+                modified = int(path.stat().st_mtime)
+            except OSError:
+                continue
+            if now - modified <= 900:
+                recent[kind] += 1
+            record = read_json(path, {})
+            worker = record.get(field) if isinstance(record, dict) else None
+            if isinstance(worker, str) and worker and modified > latest.get(worker, (0, ""))[0]:
+                latest[worker] = (modified, kind)
+    return latest, recent
+
+
+def collect_workers(root: Path, engagement: str, session: str,
+                    activity: dict[str, tuple[int, str]] | None = None) -> list[dict]:
     project = root / engagement
     registry = project / "worker-panes"
     activity_file = project / ".worker-activity.json"
@@ -57,6 +81,7 @@ def collect_workers(root: Path, engagement: str, session: str) -> list[dict]:
                       and not (Path(read_text(path)) / ".worker-stopped").exists()}
     names = sorted(live_names | recorded_names)
     now = int(time.time())
+    activity = activity or {}
     result = []
     with lock_file.open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -70,6 +95,8 @@ def collect_workers(root: Path, engagement: str, session: str) -> list[dict]:
             old = previous.get(name, {})
             since = old.get("since", now) if old.get("digest") == digest else now
             updated[name] = {"digest": digest, "since": since}
+            recorded_at, recorded_kind = activity.get(name, (0, ""))
+            quiet_since = max(since, recorded_at)
             metadata = read_json(directory / ".pane.json", {})
             last_exit = read_json(directory / ".last-exit.json", {})
             mode = metadata.get("mode", read_text(directory / ".mode", "tui"))
@@ -84,7 +111,7 @@ def collect_workers(root: Path, engagement: str, session: str) -> list[dict]:
                 state = "限时任务结束"
             elif exited:
                 state = "等待续跑"
-            elif now - since >= int(os.environ.get("SAPPER_STALL_SECONDS", "600")):
+            elif now - quiet_since >= int(os.environ.get("SAPPER_STALL_SECONDS", "600")):
                 state = "可能停滞"
             else:
                 state = "运行中"
@@ -92,13 +119,17 @@ def collect_workers(root: Path, engagement: str, session: str) -> list[dict]:
                 "pane": name,
                 "state": state,
                 "idle_seconds": now - since,
+                "recorded_seconds": now - recorded_at if recorded_at else None,
+                "last_record_kind": recorded_kind or None,
                 "asset_id": read_text(directory / ".asset-id", "未知"),
                 "tier": metadata.get("tier", read_text(directory / ".tier", "未知")),
                 "role": metadata.get("role", read_text(directory / ".role", "未知")),
                 "mode": mode,
                 "engine": metadata.get("engine", read_text(directory / ".engine", "csc")),
                 "model": read_text(directory / ".active-model", read_text(directory / ".model", "配置默认")),
-                "gateway": metadata.get("gateway", read_text(directory / ".gateway", "default")),
+                "gateway": read_text(directory / ".active-gateway",
+                                     metadata.get("gateway", read_text(directory / ".gateway", "default"))),
+                "primary_gateway": metadata.get("gateway", read_text(directory / ".gateway", "default")),
                 "exit_status": last_exit.get("status"),
                 "restarts": int(read_text(directory / ".restart-count", "0")),
                 "directory": str(directory),
@@ -143,12 +174,14 @@ def main() -> None:
     store, root, session, output = sys.argv[1:5]
     status = json.load(sys.stdin)
     engagement = status["engagement"]
-    workers = collect_workers(Path(root), engagement, session)
+    activity, recent = ledger_activity(Path(store), int(time.time()))
+    workers = collect_workers(Path(root), engagement, session, activity)
     help_notes, reports = collect_notes(Path(store))
     hints = collect_hints(Path(store))
     open_intents = collect_intents(Path(store))
     status.update({
         "workers": workers,
+        "recent_ledger_15m": recent,
         "graph_open_intents": [{"id": item.get("id"), "worker": item.get("worker"),
                                 "description": item.get("description", "")[:160]}
                                for item in open_intents],
@@ -168,6 +201,8 @@ def main() -> None:
     print("产品画像=%s 主体=%s 数据流=%s 权限边界=%s" %
           (status["profile_claims"], status["principals"], status["data_flows"], status["boundaries"]))
     print("用例结果：", {display_label(key): value for key, value in status["case_results"].items()})
+    print("近 15 分钟记账：尝试=%s 事实=%s 已确认漏洞=%s" %
+          (recent["attempts"], recent["facts"], recent["findings"]))
     for item in status.get("priority_queue", []):
         print("待研究 %s 资产=%s 优先级=%s 最近结果=%s" %
               (item["case_id"][:12], item["asset_id"], item["score"], display_label(item["last_result"])))
@@ -177,8 +212,10 @@ def main() -> None:
     print("工作者=%s 未结束工作单=%s 未解决求助=%s 持久提示=%s" %
           (len(workers), len(open_intents), len(help_notes), len(hints)))
     for worker in workers:
-        print("  %s %s 空闲=%ss 资产=%s 层级=%s 角色=%s 模式=%s 引擎=%s 模型=%s 网关=%s 续跑=%s" %
-              (worker["pane"], worker["state"], worker["idle_seconds"], worker["asset_id"],
+        print("  %s %s 屏幕静默=%ss 最近记账=%s 资产=%s 层级=%s 角色=%s 模式=%s 引擎=%s 模型=%s 网关=%s 续跑=%s" %
+              (worker["pane"], worker["state"], worker["idle_seconds"],
+               (str(worker["recorded_seconds"]) + "s/" + worker["last_record_kind"])
+               if worker["recorded_seconds"] is not None else "无", worker["asset_id"],
                worker["tier"], worker["role"], worker["mode"], worker["engine"],
                worker["model"], worker["gateway"], worker["restarts"]))
     for item in status["open_help"][-5:]:

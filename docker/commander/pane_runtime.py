@@ -111,12 +111,16 @@ def run(directory: Path, resume_requested: bool) -> None:
     if engine == "csc":
         entry, index = current(Path(metadata["store"]), metadata.get("gateway", "default"))
         env = runtime_env(entry)
-    model = model_for(entry, metadata.get("tier", "soldier"), metadata.get("model", ""),
-                      metadata.get("model_override", ""))
+    # 主网关的单次 --model 覆盖不应带到另一个模型家族。
+    override = metadata.get("model_override", "")
+    if engine == "csc" and entry.get("gateway") != metadata.get("gateway", "default"):
+        override = ""
+    model = model_for(entry, metadata.get("tier", "soldier"), metadata.get("model", ""), override)
     if engine == "csc" and entry.get("base_url") and model:
         env["OPENAI_MODEL"] = model
     write_text(directory / ".active-model", model or "配置默认")
     write_text(directory / ".route-index", str(index))
+    write_text(directory / ".active-gateway", entry.get("gateway", metadata.get("gateway", "default")))
     (directory / ".last-exit.json").unlink(missing_ok=True)
     csc_settings = json.dumps({"modelType": "openai", "skipWebFetchPreflight": True}) \
         if engine == "csc" and entry.get("base_url") else ""

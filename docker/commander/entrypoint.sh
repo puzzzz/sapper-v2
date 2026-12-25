@@ -70,7 +70,7 @@ if ! "$SAPPER" --store "$STORE" research status >>"$LOG" 2>&1; then
 fi
 "$SAPPER" --store "$STORE" research reconcile >>"$LOG"
 if [[ ! -f "$STATE" ]]; then
-  printf '# 项目交接\n\n项目：%s\n状态：首次启动，待指挥官填写资产、边界、用例、结果与下一步。\n' \
+  printf '# 项目交接\n\n项目：%s\n\n## 当前授权范围与版本\n待整理。\n\n## 工作者与分工\n待派工。\n\n## 已验证事实和证据 ID\n待整理。\n\n## 反证、失败尝试与弃置假设\n待整理。\n\n## 候选与复核队列\n待整理。\n\n## 下一步与受阻事项\n先读取项目原文、看板和账本。\n' \
     "$ENGAGEMENT_ID" > "$STATE"
 fi
 
@@ -93,8 +93,8 @@ metadata = {
     "gateway": os.environ.get("SAPPER_GATEWAY", "default"), "tier": "commander",
     "role": "commander", "model": model, "model_override": "", "minutes": "0",
     "session_name": Path(directory).parent.name + "-commander",
-    "prompt": f"请阅读 {skill}，继续项目的长期渗透研究。先查看 {state}，再运行 sapper --store {store} research status。只执行指挥官职责，持续运行直到操作者停止。",
-    "resume_prompt": f"你从异常退出恢复。请阅读 {skill} 和 {state}，运行 sapper --store {store} research status，核对工作者与已执行用例后继续派工；不要重复测试。",
+    "prompt": f"请阅读 {skill}，继续项目的长期渗透研究。先查看 {state} 和同目录的 commander-snapshot.json（若存在），再运行 sapper --store {store} research status。只执行指挥官职责，持续运行直到操作者停止。",
+    "resume_prompt": f"你从异常退出恢复。请阅读 {skill}、{state} 和同目录的 commander-snapshot.json（若存在），运行 sapper --store {store} research status，核对工作者与已执行用例后继续派工；不要重复测试。",
 }
 fd = os.open(Path(directory) / ".pane.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as stream:

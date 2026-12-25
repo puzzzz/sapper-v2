@@ -8,12 +8,18 @@ SAPPER="${SAPPER_BIN:-sapper}"
 SESSION="${SAPPER_SESSION:-sapper-cmd}"
 RUNTIME="${SAPPER_PANE_RUNTIME:-/opt/sapper/docker/commander/pane_runtime.py}"
 ROUTES="${SAPPER_MODEL_ROUTES:-/opt/sapper/docker/commander/model_routes.py}"
+WORKER_SCRIPT="${SAPPER_WORKER_SCRIPT:-/opt/sapper/docker/commander/worker.sh}"
 ENGAGEMENT_DIR=$(dirname "$STORE")
 CMD_HOME="$ENGAGEMENT_DIR/commander-home"
 REGISTRY="$ENGAGEMENT_DIR/worker-panes"
 MAX_RESTARTS="${SAPPER_WORKER_RESTARTS:-3}"
+SNAPSHOT_SECONDS="${SAPPER_SNAPSHOT_SECONDS:-300}"
+[[ "$SNAPSHOT_SECONDS" =~ ^[0-9]+$ ]] || SNAPSHOT_SECONDS=300
+SNAPSHOT_SECONDS=$((10#$SNAPSHOT_SECONDS))
+(( SNAPSHOT_SECONDS >= 30 )) || SNAPSHOT_SECONDS=30
 last_commander_launch=0
 last_policy_state=""
+last_snapshot_at=0
 
 log() { printf '[pentest-watch] %s\n' "$*"; }
 exists() { tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx -- "$1"; }
@@ -115,6 +121,19 @@ maybe_reset_resume() {
   fi
 }
 
+snapshot_state() {
+  local now temporary
+  now=$(date +%s)
+  (( now - last_snapshot_at >= SNAPSHOT_SECONDS )) || return 0
+  temporary=$(mktemp "$ENGAGEMENT_DIR/.commander-snapshot.XXXXXX") || return 1
+  if "$WORKER_SCRIPT" board --json > "$temporary" 2>/dev/null; then
+    mv -f "$temporary" "$ENGAGEMENT_DIR/commander-snapshot.json"
+    last_snapshot_at=$now
+  else
+    rm -f "$temporary"
+  fi
+}
+
 log "开始监护：账本=$STORE 会话=$SESSION"
 while true; do
   status=$("$SAPPER" --store "$STORE" research status 2>&1)
@@ -170,5 +189,6 @@ while true; do
       fi
     done
   fi
+  snapshot_state || true
   sleep 15
 done
