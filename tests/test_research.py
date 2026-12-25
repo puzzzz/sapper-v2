@@ -244,7 +244,8 @@ class ResearchStoreTests(unittest.TestCase):
         second_digest = self.rs.save_artifact_bytes(b"independent local proof", True)["sha256"]
         second = self.rs.claim_case(case["id"], "b", "independent_validation")
         self.rs.finish_attempt(second["id"], "b", {"execution_status": "completed",
-            "security_result": "suspected_vulnerability", "evidence_refs": [second_digest]})
+            "security_result": "suspected_vulnerability", "evidence_refs": [second_digest],
+            "observed": "独立本地复现低权限容器越过边界，获得高权限容器标记"})
         review = {"decision": "confirmed", "reason": "local replay",
                   "boundary_crossed": True, "expected_denial": True,
                   "observed_allow": True, "local_proof": True,

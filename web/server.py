@@ -305,29 +305,40 @@ def prepare_project(form: dict[str, list[str]]) -> tuple[dict, dict, str, str]:
     safe_project(identifier)
     refs = context_values(context, "授权依据", "授权编号", "授权单号")
     authorization_ref = refs[0] if refs else "Web 操作者提交任务：" + identifier
-    raw_urls = extract_target_urls(context, gateway, model, key)
+    input_notes: list[str] = []
+    try:
+        raw_urls = extract_target_urls(context, gateway, model, key)
+    except WebError as exc:
+        # 入口提取只是给专用 HTTP 工具准备结构化线索，不能阻断自由文本任务。
+        raw_urls = []
+        input_notes.append(f"Web 入口结构化未完成：{exc}；原文已交给指挥官拆解")
     binary_paths = context_values(context, "二进制样本", "样本路径")
-    if not raw_urls and not binary_paths:
-        raise WebError("任务中没有识别到 Web 测试入口或二进制样本；请明确提供目标环境")
     allowed_ips = lines("\n".join(context_values(context, "允许IP", "允许 IP", "目标IP段")))
     excluded_paths = lines("\n".join(context_values(context, "排除路径")))
-    targets: list[dict] = []
+    # 每个任务都有原文环境资产。识别出的 Web/二进制入口是其补充，不是启动前提。
+    targets: list[dict] = [{"id": "environment-1", "type": "environment",
+                            "context_document": "/work/inputs/context.md"}]
     for raw in dict.fromkeys(raw_urls):
-        parsed = urlsplit(raw)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
-            raise WebError(f"目标地址无效：{raw}")
         try:
+            parsed = urlsplit(raw)
+            host = parsed.hostname
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        except ValueError as exc:
-            raise WebError(f"目标端口无效：{raw}") from exc
+        except ValueError:
+            input_notes.append("有一条 Web 地址未能结构化；原文仍交给指挥官")
+            continue
+        if (parsed.scheme not in {"http", "https"} or not host or parsed.username or parsed.password
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) or ".." in host):
+            input_notes.append("有一条 Web 地址未能结构化；原文仍交给指挥官")
+            continue
         targets.append({"id": f"web-{len(targets) + 1}", "type": "web", "scheme": parsed.scheme,
-                        "host": parsed.hostname, "ports": [port], "allowed_ips": allowed_ips,
+                        "host": host, "ports": [port], "allowed_ips": allowed_ips,
                         "excluded_paths": excluded_paths})
     mounts: list[list[str]] = []
     for raw in binary_paths:
         sample = Path(raw.strip('"\''))
         if not sample.is_absolute() or not sample.is_file():
-            raise WebError(f"二进制样本路径不可读取：{raw}")
+            input_notes.append("有一条本地二进制样本路径不可读取；已保留在任务原文中")
+            continue
         digest = hashlib.sha256()
         with sample.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -338,13 +349,18 @@ def prepare_project(form: dict[str, list[str]]) -> tuple[dict, dict, str, str]:
                         "sample_path": mapped})
     repositories = []
     for index, source in enumerate(context_values(context, "源码目录", "代码目录", "仓库路径"), 1):
-        mapped = _container_mount(source.strip('"\''), f"/work/inputs/source-{index}", mounts)
-        if not Path(source.strip('"\'')).is_dir():
-            raise WebError(f"源码目录不是文件夹：{source}")
+        source_path = Path(source.strip('"\''))
+        if not source_path.is_absolute() or not source_path.is_dir():
+            input_notes.append("有一条本地源码目录不可读取；已保留在任务原文中")
+            continue
+        mapped = _container_mount(str(source_path), f"/work/inputs/source-{index}", mounts)
         repositories.append({"asset_id": targets[0]["id"], "path": mapped})
     documents = ["/work/inputs/context.md"]
     for index, source in enumerate(context_values(context, "资料路径", "参考资料"), 1):
-        documents.append(_container_mount(source.strip('"\''), f"/work/inputs/document-{index}", mounts))
+        try:
+            documents.append(_container_mount(source.strip('"\''), f"/work/inputs/document-{index}", mounts))
+        except WebError:
+            input_notes.append("有一条本地资料路径不可读取；已保留在任务原文中")
     policy: dict = {"id": identifier, "mode": "pentest", "authorization_ref": authorization_ref,
                     "targets": targets, "inputs": {"business_background": {"document_paths": documents}},
                     "allowed_actions": [],
@@ -376,6 +392,7 @@ def prepare_project(form: dict[str, list[str]]) -> tuple[dict, dict, str, str]:
     metadata = {"id": identifier, "name": task_name, "model_base_url": gateway, "model_id": model,
                 "model_profile": profile_id, "model_profile_name": profile["name"],
                 "model_concurrency": model_concurrency,
+                "input_notes": input_notes,
                 "mounts": mounts, "created_at": datetime.now(timezone.utc).isoformat()}
     return policy, metadata, env_text, context
 
@@ -580,7 +597,7 @@ def new_project(message: str = "", error: bool = False, form: dict[str, list[str
 <div class="fields">{input_box("task_name", "任务名称", "例如：AD 测试环境高危漏洞研究", get("task_name"), True)}</div>
 <label class="context-label"><span>任务上下文</span>
 <textarea name="task_context" rows="17" maxlength="60000" required placeholder="{esc(example)}">{esc(get("task_context"))}</textarea></label>
-<p class="muted">提交后模型只从原文识别实际 Web 测试入口，排除产品介绍和代码仓库链接；完整上下文会发送到你配置的模型网关，随后作为私有只读文件交给指挥官。若有排除项或禁止动作，请直接写进任务说明。</p></section>
+<p class="muted">提交后完整任务原文交给指挥官拆解；能识别出的 Web 和本地样本入口会额外关联专用工具，未识别到也会启动任务。含有网址时，原文会发送到所选模型用于入口识别。若有排除项或禁止动作，请直接写进任务说明。</p></section>
 <section class="card"><h2>02 · 选择模型配置</h2><div class="fields"><label><span>已保存的模型</span>
 <select name="model_profile" required><option value="">请选择</option>{options}</select></label></div>
 <p class="muted">{'' if profiles else '还没有模型配置。'}<a href="/models">配置或检查模型连接</a>。点击开始后会创建项目并启动 CSC 指挥官。</p>
@@ -591,7 +608,7 @@ def new_project(message: str = "", error: bool = False, form: dict[str, list[str
 def project_page(identifier: str, message: str = "", error: bool = False) -> bytes:
     metadata, policy, state, status, board, logs = detail_data(identifier)
     targets = "".join(f'<li><b>{esc(item["id"])}</b> · {esc(item.get("type", "web"))} · '
-                      f'{esc(item.get("host", item.get("sha256", "")))}</li>' for item in policy["targets"])
+                      f'{esc(item.get("host", item.get("sha256", "任务原文")))}</li>' for item in policy["targets"])
     stats = "".join(f'<div><strong>{name}</strong><b>{esc(status.get(key, "—"))}</b></div>'
                     for name, key in (("用例", "cases"), ("候选", "candidates"),
                                       ("已确认", "findings"), ("EXP", "validated_exploits")))
@@ -609,10 +626,12 @@ def project_page(identifier: str, message: str = "", error: bool = False) -> byt
     control = action_form(f"/projects/{identifier}/stop", "停止指挥官", True) if state == "running" \
         else action_form(f"/projects/{identifier}/start", "启动指挥官")
     graph_link = f'<a class="button subtle" href="/projects/{identifier}/graph">查看事实图</a>' if status else ""
+    input_notes = "".join(f'<p class="muted">{esc(note)}</p>' for note in metadata.get("input_notes", []))
     body = f'''<div class="heading"><p class="eyebrow">项目 · {esc(identifier)}</p><h1>{esc(metadata.get("name", identifier))}</h1>
 <p>模型 {esc(metadata.get("model_id"))} · 并发工作者 {esc(metadata.get("model_concurrency", 8))} · 网关 {esc(metadata.get("model_base_url"))} · 指挥官状态 <b>{esc(STATE_LABEL.get(state, state))}</b></p>
 <div class="heroactions">{control}{graph_link}<a class="button subtle" href="/projects/{identifier}">刷新</a></div></div>
 <div class="stats">{stats}</div><div class="columns"><section class="card"><h2>授权目标</h2><ul>{targets}</ul>
+{input_notes}
 <p class="muted">授权依据：{esc(policy.get("authorization_ref"))}</p><p class="muted">动作类别：{esc("、".join(ACTION_LABEL.get(item, item) for item in policy.get("allowed_actions", [])) or "按任务说明执行，未额外限制类别")}</p></section>
 <section class="card"><h2>运行状态</h2><p>研究状态：{esc(status.get("policy_state", "尚未启动"))}</p>
 <p>工作者：{len(workers)} · 运行目录：{esc(str(safe_project(identifier) / "runs"))}</p>

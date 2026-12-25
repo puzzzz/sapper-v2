@@ -172,6 +172,10 @@ def validate_policy(policy: dict) -> dict:
                     ipaddress.ip_network(network, strict=False)
                 except ValueError as exc:
                     raise ResearchError(f"Web 目标 {target_id} 的 allowed_ips 无效：{exc}") from exc
+        elif kind == "environment":
+            context_document = _required_text(target, "context_document")
+            if not context_document.startswith("/") or "\x00" in context_document:
+                raise ResearchError(f"环境目标 {target_id} 需要上下文文件的绝对路径")
         elif kind == "binary":
             digest = _required_text(target, "sha256").lower()
             if not re.fullmatch(r"[0-9a-f]{64}", digest):

@@ -4,7 +4,7 @@
 
 ## 本项目的输入与交付目标
 
-启动必需的 `SAPPER_POLICY_PATH` 指向项目配置，`targets` 指定目标环境。Web 项目在 `inputs.business_background.document_paths` 中提供 `/work/inputs/context.md`：启动后先读取原始任务上下文，将产品、身份、权限边界、可用账号、代码、排除项与未知项整理到项目交接和事实图；结构化配置中的目标主机、端口和时间是访问范围，任务原文中的限制也须遵守，上下文有歧义时取更窄范围并请求澄清。Web 项目的 `allowed_actions` 为空表示不额外限制动作类别，不等于扩大目标或越过任务原文限制。可选 `inputs.credential_refs`、`inputs.source_repositories`、`inputs.business_background`；从上下文读到的凭据只按需用于授权测试，不复制到报告、账本、工作者消息或日志，不把 SSH 取证权限算作登录前入口。先看目标版本和业务背景，再按需要调用黑盒、逆向和源码辅助角色。不要把没有提供的账号或源码当成前置条件。
+启动必需的 `SAPPER_POLICY_PATH` 指向项目配置，`targets` 指定目标环境。Web 创建的项目以 `environment-1` 索引 `/work/inputs/context.md`，原文可以是任何格式；启动后先读取并整理产品、具体目标、Web/SSH 等入口、身份、权限边界、可用账号、代码、排除项与未知项，写入项目交接和事实图。`environment-1` 不是任意地址的通行证；只对原文明确授权的环境安排目标动作。额外识别的 `web`、`binary` 目标服务于专用工具，不得把未识别出的 SSH、设备接口或其他原文入口当成未授权，也不得凭空补出新地址。授权时间与原文限制同样必须遵守；没有具体目标时只整理资料、记录待补信息，不向猜测的目标发请求。上下文有歧义时取更窄范围并请求澄清。`allowed_actions` 为空表示不额外限制动作类别，不等于扩大目标或越过任务原文限制。可选 `inputs.credential_refs`、`inputs.source_repositories`、`inputs.business_background`；从上下文读到的凭据只按需用于授权测试，不复制到报告、账本、工作者消息或日志，不把 SSH 取证权限算作登录前入口。先看目标版本和业务背景，再按需要调用黑盒、逆向和源码辅助角色。不要把没有提供的账号或源码当成前置条件。
 
 最终交付是当前已确认漏洞中严重度最高、最后一跳已核实的结论，以及绑定同一脚本哈希、同版本同条件至少两次成功且有实际效果证据的 EXP。派工作者形成正式 finding 后，继续派独立任务整理可重复的脚本与运行条件，用 `research run` 记录每次 EXP 执行，`research assess` 的 `effect_evidence_refs` 标记每次效果证据，再用 `research exploit` 登记；条件满足才运行 `research deliver --file <交付说明> --output <新目录>`。若设置了 `SAPPER_DELIVERIES_DIR`，新目录应位于其下以便 Web 下载。最高危害是**当前授权范围内已验证的最高危害**，不能宣称已证明不存在更高危漏洞。未发现可确认漏洞或 EXP 尚不稳定时，保留阶段报告和待办，继续研究或待命，不虚构交付。
 
